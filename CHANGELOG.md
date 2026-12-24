@@ -6,6 +6,22 @@ release neste repositório; o histórico completo fica registrado aqui.
 A partir da v2.4, cada versão nova sai como release aqui no GitHub e
 pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
 
+## v2.5 — 24/12/2026
+
+- **Tomada offline detectada de verdade**: se o Wi-Fi cair, o app
+  mostra o selo "Offline na Tuya" com a idade da última leitura, em
+  vez de tratar leitura velha como atual — e volta a medir sozinho
+  quando ela reaparecer na rede.
+- **Cartão de ajuda quando a tomada some**: passos para reconectar
+  (conferir no Smart Life, tirar e pôr na parede, roteador 2,4 GHz)
+  e botão para procurar sinais Tuya por Bluetooth por perto. Limite
+  honesto: passar a senha do Wi-Fi de novo continua sendo pelo
+  Smart Life.
+- **Ligar/desligar mais confiável**: o app descobre o interruptor
+  certo da sua tomada, espera a confirmação com mais paciência e, se
+  não confirmar, mostra um diagnóstico claro em vez de só dizer que
+  falhou.
+
 ## v2.4 — 24/12/2026
 
 - **Atualização de dentro do app**: em Ajustes, o cartão Atualizações
