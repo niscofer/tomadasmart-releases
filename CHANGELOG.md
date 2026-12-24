@@ -1,0 +1,175 @@
+# Histórico de atualizações — TomadaSmart
+
+Todas as versões do app, da mais nova para a mais antiga. As versões
+anteriores à v2.4 foram entregues diretamente ao usuário e não têm
+release neste repositório; o histórico completo fica registrado aqui.
+A partir da v2.4, cada versão nova sai como release aqui no GitHub e
+pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
+
+## v2.4 — 24/12/2026
+
+- **Atualização de dentro do app**: em Ajustes, o cartão Atualizações
+  verifica a versão nova neste repositório, mostra as novidades, baixa
+  o APK conferindo tamanho, hash e assinatura, e abre o instalador do
+  Android. Sem precisar de link de APK.
+- Widgets responsivos de verdade: cada um se adapta ao tamanho
+  colocado na tela inicial, gráfico sem esticar, sem espaço morto e
+  sem título cortado.
+- Widgets redesenhados no padrão do app: caixinhas centralizadas e
+  selo de estado com respiro.
+- Ao trocar de tomada nas configurações, a leitura e os caches da
+  tomada antiga são limpos da tela e dos widgets.
+- Barrinha de uso/standby neutra enquanto ainda não há dado medido
+  (não finge proporção).
+- Bandeira tarifária de janeiro/2027 verde confirmada pela ANEEL:
+  sem adicional, igual a dezembro/2026.
+
+## v2.3 — 24/12/2026
+
+- Widgets responsivos: cada um lê o tamanho real colocado e se
+  redesenha ao redimensionar (gráfico sem esticar, sem espaço morto,
+  sem título cortado; o secundário some no aperto).
+- Cartão "🔄 Atualizações" em Ajustes (canal ainda não configurado
+  nesta versão).
+
+## v2.1 / v2.2 — 24/12/2026
+
+- Widgets redesenhados no padrão do app: caixinhas de métrica
+  centralizadas, selo de estado com respiro e selinhos de tensão,
+  corrente e tarifa — sem texto corrido.
+- Cache limpo ao trocar de tomada nas configurações.
+- Barrinha de uso/standby neutra sem dado medido.
+- Bandeira de janeiro/2027 verde (ANEEL).
+
+## v2.0 — 23/12/2026
+
+- **Exportar/importar configurações** para outro celular: arquivo com
+  configurações, histórico e, opcionalmente, as chaves da Tuya. Com
+  chaves, a criptografia por senha é obrigatória; a importação valida
+  tudo antes, mostra um resumo e mescla o histórico sem duplicar.
+
+## v1.9.1 — 23/12/2026
+
+- Correção da assinatura da consulta de estatísticas da nuvem Tuya.
+  A consulta passou a responder que o serviço de estatísticas ainda
+  não está liberado no projeto (aguardando a Tuya); enquanto isso, o
+  app usa a estimativa local, sem inventar número.
+
+## v1.9 — 23/12/2026
+
+- **Visual Material You** opcional: cores dinâmicas do papel de
+  parede (Android 12+) no app inteiro e nos 4 widgets. Em aparelhos
+  mais antigos, visual verde com aviso honesto.
+
+## v1.8.1 — 23/12/2026
+
+- Respiro do número grande no medidor circular: não encosta mais no
+  arco.
+
+## v1.8 — 23/12/2026
+
+- **Login com conta Google (Firebase)** e sincronização de métricas,
+  histórico e configurações do app, com restauração em aparelho novo.
+  As chaves da Tuya nunca são sincronizadas.
+
+## v1.7.3 — 23/12/2026
+
+- Correção do corte de texto nas caixinhas de métrica ("0,08 kWh"
+  virava "0,08 k") e revisão completa de bugs: o toque duplo no
+  widget não pula mais a confirmação de desligar e nenhum número é
+  mostrado sem dado medido.
+
+## v1.7.2 — 23/12/2026
+
+- Correção do fechamento do app ao abrir e blindagem por cartão.
+
+## v1.7.1 — 23/12/2026
+
+- Cartões de consumo redesenhados: métricas grandes centralizadas nas
+  caixinhas, barrinhas de proporção e explicação recolhida em
+  "Como é calculado".
+
+## v1.7 — 23/12/2026
+
+- Painel "Dados de hoje" e consumo estimado **até aqui** (hoje e mês,
+  até a última leitura real) — saiu a projeção "se ficar assim 24h".
+- Tempo de uso e standby, mapa de calor de consumo por hora com
+  horário de pico e linha do tempo de eventos detectados.
+- Gráficos clicáveis mostrando valor e total; puxar para baixo na
+  tela Início atualiza a medição.
+- Exportação do histórico em CSV.
+- Alertas de standby longo e de consumo acima do padrão observado.
+- Curva de preço da tarifa branca da EDP São Paulo.
+- Energia oficial da nuvem Tuya com estimativa local de reserva.
+- Mini tutorial de primeira conexão e tela de novidades/bugs
+  conhecidos ao atualizar.
+- Revisão completa do código antes da entrega: o widget nunca faz o
+  contrário do botão tocado, leitura incompleta não apaga a última
+  boa, dia sem coleta aparece como "sem coleta" (nunca zero
+  disfarçado) e toda falha mostra a idade da última leitura.
+
+## v1.6 — 20/12/2026
+
+- Design novo: gradiente verde-profundo, abas em pílula flutuante,
+  medidor circular animado, gráficos refinados, Ajustes em seções e
+  ícone novo.
+- **4 widgets** para a tela inicial (Pequeno, Médio, Custo do dia e
+  Grande com gráfico de 7 dias), todos com botão de ligar/desligar e
+  confirmação ao desligar.
+- 23 correções de bugs.
+
+## v1.5 — 20/12/2026
+
+- Histórico de leituras com cópia de segurança e restauração:
+  atualizar o app por cima não perde leituras, configuração nem
+  chaves.
+- Interface em abas: Início, Consumo e Ajustes.
+- Medidor circular de potência na tela inicial.
+
+## v1.4 — 20/12/2026
+
+- Novas tentativas automáticas em falhas de rede ao ler a tomada.
+- O widget preserva a última leitura boa e mostra "Sem conexão" com
+  o horário, em vez de erro técnico.
+
+## v1.3 — 20/12/2026
+
+- **Tarifa regional EDP São Paulo** (Jacareí/SP): bandeira
+  selecionável, ICMS por faixa de consumo e PIS/COFINS configurável,
+  com o custo estimado sempre rotulado como estimativa.
+
+## v1.2 — 20/12/2026
+
+- Confirmação ao desligar, no app e no widget.
+- Consumo de hoje, 7 dias e 30 dias em kWh e R$, com gráfico de
+  barras dos últimos 7 dias.
+- Coleta em segundo plano a cada ~15 minutos.
+- Alertas de muitas horas de consumo e de consumo alto.
+- Widget com custo do dia e cor por estado.
+
+## v1.1 — 20/12/2026
+
+- Correção da criptografia das chaves da Tuya guardadas no aparelho.
+
+## v1.0 — 20/12/2026
+
+- Primeira versão: estado da tomada, potência, tensão, corrente,
+  energia acumulada e custo estimado, com botão de ligar/desligar
+  remotamente, histórico simples, configuração das chaves da Tuya e
+  widget para a tela inicial.
+
+## Bugs e limites conhecidos (atuais)
+
+- A energia oficial da nuvem Tuya aguarda a liberação do serviço de
+  estatísticas no projeto (ticket aberto com a Tuya); enquanto isso o
+  cartão mostra o erro da Tuya e o app usa a estimativa local, sem
+  inventar número.
+- Os horários da tarifa branca em dias úteis ainda estão a confirmar
+  em fonte oficial (os valores já são os da ANEEL).
+- A escala da energia acumulada da tomada ainda está em validação.
+- Com restrição de bateria, a coleta em segundo plano pode atrasar
+  (há um guia em Ajustes).
+- No tamanho mínimo, o nome da tomada no widget pode encurtar com
+  reticências; aumente um pouco o widget se acontecer.
+- A primeira sincronização completa do Firebase ainda está em
+  validação no aparelho.
