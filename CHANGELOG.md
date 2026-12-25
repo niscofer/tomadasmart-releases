@@ -6,6 +6,25 @@ release neste repositório; o histórico completo fica registrado aqui.
 A partir da v2.4, cada versão nova sai como release aqui no GitHub e
 pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
 
+## v2.8 — 25/12/2026
+
+- **Várias tomadas, um app só**: seletor de tomadas no topo do Início
+  (toque para trocar, segure para renomear ou remover), cada uma com
+  estado, leitura, histórico, alertas e coleta próprios, sem misturar
+  os dados. A tomada atual migra sem perder nada.
+- **Procurar tomadas na sua conta**: tela de procurar em tela cheia,
+  no mesmo estilo das Novidades, que encontra as tomadas da conta
+  Tuya, mostra se estão online e adiciona com nome e ícone em poucos
+  toques; também pelo ID, com detecção por Bluetooth como apoio.
+  Limite honesto: passar a senha do Wi-Fi (pareamento) continua pelo
+  Smart Life.
+- **Ranking do dia e widgets por tomada**: cartão "Suas tomadas hoje"
+  com o ranking de consumo do dia, aba Consumo da tomada selecionada
+  e widgets configuráveis por tomada.
+- **Gráficos que falam**: medidor e gráficos com descrição falada
+  (TalkBack) usando os dados reais, dizendo "sem coleta" e "última
+  potência medida" quando for o caso.
+
 ## v2.7 — 25/12/2026
 
 - **Medidor honesto quando a tomada cai**: offline ou com leitura
@@ -208,5 +227,9 @@ pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
   (há um guia em Ajustes).
 - No tamanho mínimo, o nome da tomada no widget pode encurtar com
   reticências; aumente um pouco o widget se acontecer.
-- A primeira sincronização completa do Firebase ainda está em
-  validação no aparelho.
+- Com várias tomadas, a tarifa e os horários de alerta são da casa
+  toda, e o resumo diário pelo canal antigo cobre só a tomada
+  selecionada (o resumo semanal já usa o Firebase).
+- Se o Wi-Fi cair, a volta da tomada à rede depende dela e do
+  roteador; o Bluetooth do app detecta a tomada por perto, mas
+  passar a senha do Wi-Fi de novo continua sendo pelo Smart Life.
