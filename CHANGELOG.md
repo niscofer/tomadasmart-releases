@@ -6,6 +6,18 @@ release neste repositório; o histórico completo fica registrado aqui.
 A partir da v2.4, cada versão nova sai como release aqui no GitHub e
 pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
 
+## v2.7 — 25/12/2026
+
+- **Medidor honesto quando a tomada cai**: offline ou com leitura
+  velha, o medidor fica cinza, o número diminui e o rótulo mostra
+  "última potência medida" com a idade dela, no app e nos widgets.
+  Verde com "potência agora" só com leitura fresca.
+- **Potência cinza não entra no histórico**: só leitura fresca e
+  confirmada online é registrada — histórico, gráficos, contas de
+  consumo, resumos, CSV, sincronização e alertas. Período offline
+  vira lacuna de coleta, nunca potência repetida nem zero
+  inventado. A linha do gráfico de potência quebra na lacuna.
+
 ## v2.6 — 25/12/2026
 
 - **Tela de Novidades em tela cheia**: ao atualizar, o app abre uma tela
