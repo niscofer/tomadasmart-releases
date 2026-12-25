@@ -6,6 +6,15 @@ release neste repositório; o histórico completo fica registrado aqui.
 A partir da v2.4, cada versão nova sai como release aqui no GitHub e
 pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
 
+## v2.6 — 25/12/2026
+
+- **Tela de Novidades em tela cheia**: ao atualizar, o app abre uma tela
+  nova com banner, a data da versão e uma seção para cada novidade —
+  feche no X ou no botão Entendi no fim.
+- **Bugs conhecidos e histórico na mesma tela**: o que ainda está em
+  validação aparece sem esconder, e o histórico recolhível mostra as
+  versões anteriores. Dá para reler quando quiser em Ajustes.
+
 ## v2.5 — 24/12/2026
 
 - **Tomada offline detectada de verdade**: se o Wi-Fi cair, o app
