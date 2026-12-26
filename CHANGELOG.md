@@ -6,6 +6,19 @@ release neste repositório; o histórico completo fica registrado aqui.
 A partir da v2.4, cada versão nova sai como release aqui no GitHub e
 pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
 
+## v2.9 — 25/12/2026
+
+Um lote inteiro de uma vez: temas, meta de custo, agendamento, comparações, saúde do app e Ajustes reorganizados.
+
+- **Temas para o app inteiro**: seis temas próprios com amostras de cor em Ajustes — Floresta Elétrica, Luz do Dia e Céu da Manhã (claros), Oceano Profundo, Violeta Neon e Terra Quente — além do Material You. A escolha vale para o app inteiro e para os widgets, sincroniza com a conta e vai no exportar/importar.
+- **Meta mensal e ciclo de faturamento**: meta de custo em reais com dia de fechamento do ciclo, cartão no Consumo com gasto medido, porcentagem, dias restantes e projeção rotulada com a base — sem base suficiente, diz "coletando" em vez de chutar. Avisos em 80% e 100% da meta, uma vez por ciclo.
+- **Agendamento, contagem e auto-off**: contagem regressiva e auto-off com confirmação clara antes de desligar e aviso 5 minutos antes; horário fixo e recorrente rodam neste celular, com os limites ditos na tela. Nada dispara sem você configurar.
+- **Comparações de custo**: hoje até agora contra o mesmo dia da semana passada, ciclo atual contra o anterior no mesmo ponto e custo do standby projetado em reais por mês com a base mostrada — só com dados medidos, sem coleta nunca vira zero.
+- **Saúde do app num lugar só**: última leitura e falhas por tomada, coleta, bateria, notificações, nuvem Tuya, Firebase e atualizações, cada item com ação de correção. Sem dado, "sem registro".
+- **Ajustes com busca e categorias**: categorias por objetivo, busca no topo ("conta de luz" acha a tarifa, "desligar sozinho" acha o auto-off), resumo do estado real em cada linha e pendências só quando há algo acionável.
+
+Limite honesto: agendamentos de horário fixo rodam neste celular (precisa estar ligado e com internet na hora) e não sincronizam nem exportam, para não disparar em dois aparelhos.
+
 ## v2.8 — 25/12/2026
 
 - **Várias tomadas, um app só**: seletor de tomadas no topo do Início
@@ -233,3 +246,7 @@ pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
 - Se o Wi-Fi cair, a volta da tomada à rede depende dela e do
   roteador; o Bluetooth do app detecta a tomada por perto, mas
   passar a senha do Wi-Fi de novo continua sendo pelo Smart Life.
+
+- Agendamentos de horário fixo rodam neste celular: ele precisa
+  estar ligado e com internet na hora, e não sincronizam nem
+  exportam para não disparar em dois aparelhos.
