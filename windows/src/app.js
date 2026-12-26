@@ -1,0 +1,686 @@
+// TomadaSmart Windows v3.0 — frontend puro (HTML/CSS/JS, sem framework).
+// Sherlock: nenhum token passa por aqui. Login, cofre do Windows e leitura
+// do Firestore vivem no Rust; este arquivo só recebe dados já filtrados
+// (sem código de sincronização, sem chaves da Tuya) e desenha o painel.
+"use strict";
+var L = window.TomadaLogic;
+var $ = function (id) { return document.getElementById(id); };
+
+var THEMES = [
+  { id: "verde", name: "Floresta Elétrica", sub: "o verde escuro clássico", sw: "linear-gradient(135deg,#0E7A38,#0A120D)" },
+  { id: "claro", name: "Luz do Dia", sub: "claro · verde-menta", sw: "linear-gradient(135deg,#FFFFFF,#AFC9B6)" },
+  { id: "ceu", name: "Céu da Manhã", sub: "claro · azul sereno", sw: "linear-gradient(135deg,#FFFFFF,#7DD3FC)" },
+  { id: "oceano", name: "Oceano Profundo", sub: "azul-noite · ciano", sw: "linear-gradient(135deg,#0369A1,#06121F)" },
+  { id: "violeta", name: "Violeta Neon", sub: "roxo escuro · lilás", sw: "linear-gradient(135deg,#7C3AED,#140B24)" },
+  { id: "terra", name: "Terra Quente", sub: "âmbar · terroso", sw: "linear-gradient(135deg,#C2410C,#1B1208)" },
+];
+
+var state = {
+  demo: false, data: null, deviceIndex: 0, timer: null,
+  vaultUnlocked: false, vaultDevices: [], plugBusy: false,
+  update: null, updateArmed: false, updateBusy: false,
+  theme: localStorage.getItem("ts-theme") || "",
+  autoTheme: localStorage.getItem("ts-auto-theme") === "1",
+};
+
+function invoke(cmd, args) {
+  if (window.__TAURI__ && window.__TAURI__.core) {
+    return window.__TAURI__.core.invoke(cmd, args || {});
+  }
+  return Promise.reject(new Error("fora do app Windows (prévia no navegador)"));
+}
+function inTauri() { return !!(window.__TAURI__ && window.__TAURI__.core); }
+
+/* ---------- temas ---------- */
+function applyTheme(id) {
+  if (!THEMES.some(function (t) { return t.id === id; })) id = "verde";
+  document.documentElement.setAttribute("data-theme", id);
+  document.querySelectorAll(".theme-card").forEach(function (el) {
+    el.classList.toggle("active", el.getAttribute("data-theme-id") === id);
+  });
+  if (state.data) drawCharts(currentDevice());
+}
+function resolveAutoTheme() {
+  return window.matchMedia("(prefers-color-scheme: light)").matches ? "claro" : "verde";
+}
+function currentThemeChoice() {
+  return state.autoTheme ? resolveAutoTheme() : (state.theme || "verde");
+}
+function buildThemeGrid() {
+  var grid = $("theme-grid"); grid.innerHTML = "";
+  THEMES.forEach(function (t) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "theme-card"; b.setAttribute("data-theme-id", t.id);
+    b.innerHTML = '<div class="theme-swatch" style="background:' + t.sw + '"></div>' +
+      "<strong></strong><br><span class='muted small'></span>";
+    b.querySelector("strong").textContent = t.name;
+    b.querySelector("span").textContent = t.sub;
+    b.addEventListener("click", function () {
+      state.theme = t.id; state.autoTheme = false;
+      localStorage.setItem("ts-theme", t.id);
+      localStorage.setItem("ts-auto-theme", "0");
+      $("opt-auto-theme").checked = false;
+      applyTheme(t.id);
+    });
+    grid.appendChild(b);
+  });
+}
+
+/* ---------- demonstração (dados de exemplo, rotulados) ---------- */
+function demoData() {
+  var now = Date.now(), samples = [], summaries = [];
+  for (var i = 96; i >= 0; i--) {
+    var t = now - i * 15 * 60000, h = new Date(t).getHours();
+    var base = (h >= 19 && h <= 23) ? 180 : (h >= 9 && h <= 18 ? 95 : 8);
+    samples.push({ t: t, w: Math.round(base + 35 * Math.sin(i / 5) + (i % 7)), on: true });
+  }
+  for (var d = 13; d >= 0; d--) {
+    var day = new Date(now - d * 86400000);
+    var kwh = 1.1 + 0.35 * Math.sin(d / 2.3) + (d % 3) * 0.12;
+    summaries.push({ dia: L.dayKey(day), parcial: d === 0, kwh_estimado: +kwh.toFixed(3),
+      custo_estimado_brl: +(kwh * 0.92).toFixed(2), tarifa_brl_kwh: 0.92,
+      tempo_observado_min: d === 0 ? 620 : 1400, leituras: d === 0 ? 42 : 94,
+      updatedAtMs: now - 12 * 60000 });
+  }
+  return { demo: true, syncedAtMs: now - 12 * 60000,
+    settings: { visualTheme: "verde", billingCycleDay: 10, goalMonthlyCost: "60,00",
+      sessionActiveW: 15, sessionIdleEndMin: 30, sessionMinMin: 10 },
+    devices: [{ name: "Tomada Smart PC (exemplo)", icon: "🖥️", summaries: summaries, samples: samples },
+              { name: "Tomada da TV (exemplo)", icon: "📺", summaries: summaries.slice(4),
+                samples: samples.map(function (s) { return { t: s.t, w: Math.round(s.w * 0.4), on: s.on }; }) }] };
+}
+
+/* ---------- painel ---------- */
+function currentDevice() {
+  if (!state.data || !state.data.devices.length) return null;
+  return state.data.devices[Math.min(state.deviceIndex, state.data.devices.length - 1)];
+}
+function show(view) {
+  $("view-login").hidden = view !== "login";
+  $("view-panel").hidden = view !== "panel";
+  $("view-settings").hidden = view !== "settings";
+}
+function render() {
+  var data = state.data;
+  $("demo-bar").hidden = !state.demo;
+  if (!data) { show("login"); return; }
+  show("panel");
+  var synced = data.syncedAtMs;
+  $("sync-age").textContent = synced
+    ? "última sincronização " + L.ageLabel(synced) + " · " +
+      new Date(synced).toLocaleString("pt-BR")
+    : "idade da sincronização desconhecida";
+  // Tema sincronizado do Android só vale se a pessoa não escolheu aqui.
+  if (!state.theme && !state.autoTheme && data.settings && data.settings.visualTheme) {
+    applyTheme(data.settings.visualTheme === "material_you" ? "verde" : data.settings.visualTheme);
+  }
+  var pills = $("device-pills"); pills.innerHTML = "";
+  data.devices.forEach(function (dev, i) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "pill" + (i === state.deviceIndex ? " active" : "");
+    b.textContent = ((dev.icon || "🔌") + " " + (dev.name || "Tomada")).trim();
+    b.addEventListener("click", function () { state.deviceIndex = i; render(); });
+    pills.appendChild(b);
+  });
+  var dev = currentDevice();
+  if (!dev) {
+    $("panel-status").textContent =
+      "Conta conectada, mas nenhuma tomada sincronizada ainda. No Android, sincronize em Ajustes → Conta Google.";
+    return;
+  }
+  $("panel-status").textContent = state.demo
+    ? "Demonstração com dados de exemplo." : "";
+  renderDevice(dev, data.settings || {});
+  if (typeof renderVault === "function") renderVault();
+}
+function renderDevice(dev, settings) {
+  var now = Date.now();
+  var samples = (dev.samples || []).slice().sort(function (a, b) { return a.t - b.t; });
+  var last = samples.length ? samples[samples.length - 1] : null;
+  var stale = !last || L.isStale(last.t, now);
+  $("hero-name").textContent = ((dev.icon || "🔌") + " " + (dev.name || "Tomada")).trim();
+  var stateEl = $("hero-state");
+  if (!last) { stateEl.textContent = "sem leitura sincronizada"; stateEl.className = "pill-state stale"; }
+  else if (stale) { stateEl.textContent = "dado velho — confira a idade"; stateEl.className = "pill-state stale"; }
+  else { stateEl.textContent = last.on ? "ligada na última leitura" : "desligada na última leitura";
+         stateEl.className = "pill-state " + (last.on ? "on" : "off"); }
+  var powerEl = $("hero-power");
+  powerEl.textContent = last ? L.fmtW(last.w) : "sem leitura";
+  powerEl.className = "hero-power" + (stale ? " stale" : "");
+  $("hero-power-label").textContent = stale && last
+    ? "última potência medida (cinza = dado velho, não é agora)"
+    : "última potência sincronizada";
+  var ageEl = $("hero-age");
+  ageEl.textContent = last
+    ? "medida " + L.ageLabel(last.t, now) + " · " + new Date(last.t).toLocaleString("pt-BR")
+    : "idade desconhecida — sem leitura sincronizada";
+  ageEl.className = "age" + (stale ? " stale" : "");
+  // Arco: escala 0–500 W só visual; acima disso satura (número manda).
+  var arc = $("arc"), len = 267;
+  var frac = last ? Math.min(1, Math.max(0, last.w / 500)) : 0;
+  arc.style.strokeDasharray = len;
+  arc.style.strokeDashoffset = String(len * (1 - frac));
+  arc.setAttribute("class", "arc" + (stale ? " stale" : ""));
+
+  var todayKey = L.dayKey(new Date(now));
+  var today = (dev.summaries || []).find(function (s) { return s.dia === todayKey; });
+  $("today-kwh").textContent = today ? L.fmtKwh(today.kwh_estimado) : "sem coleta";
+  $("today-cost").textContent = today ? L.fmtBrl(today.custo_estimado_brl) : "—";
+  $("today-observed").textContent = today && isFinite(today.tempo_observado_min)
+    ? Math.floor(today.tempo_observado_min / 60) + " h " + (today.tempo_observado_min % 60) + " min" : "—";
+  $("today-samples").textContent = today && isFinite(today.leituras) ? String(today.leituras) : "—";
+  $("today-note").textContent = today
+    ? "Resumo parcial do celular" + (today.updatedAtMs ? ", atualizado " + L.ageLabel(today.updatedAtMs, now) : "") +
+      ". Estimativa pelas leituras locais" + (isFinite(today.tarifa_brl_kwh) ? " · tarifa " + L.fmtBrl(today.tarifa_brl_kwh) + "/kWh" : "") + "."
+    : "Ainda sem resumo de hoje sincronizado — não é zero, é ausência de coleta/sincronização.";
+
+  var cycle = L.cycleRange(settings.billingCycleDay, now);
+  var sum = L.sumSummaries(dev.summaries, cycle.startKey, cycle.endKey);
+  $("cycle-range").textContent = "(" + cycle.start.toLocaleDateString("pt-BR") +
+    " a " + new Date(cycle.end - 86400000).toLocaleDateString("pt-BR") + ")";
+  $("cycle-kwh").textContent = L.fmtKwh(sum.kwh);
+  $("cycle-cost").textContent = L.fmtBrl(sum.custo);
+  $("cycle-days").textContent = String(sum.diasComColeta);
+  var goal = L.parseBrNumber(settings.goalMonthlyCost);
+  $("cycle-goal").textContent = goal ? L.fmtBrl(goal) : "sem meta";
+  var showGoal = !!(goal && sum.custo !== null);
+  $("goal-bar-wrap").hidden = !showGoal;
+  if (showGoal) {
+    var pct = Math.min(100, (sum.custo / goal) * 100);
+    $("goal-bar-fill").style.width = pct + "%";
+    $("goal-note").textContent = L.fmtNum(pct, 0) + "% da meta, somando só dias com coleta sincronizada.";
+  }
+
+  var sessions = L.detectSessions(samples, {
+    activeW: settings.sessionActiveW, idleEndMin: settings.sessionIdleEndMin,
+    minMin: settings.sessionMinMin });
+  var ul = $("sessions"); ul.innerHTML = "";
+  $("sessions-empty").hidden = sessions.length > 0;
+  sessions.slice(0, 8).forEach(function (s) {
+    var li = document.createElement("li");
+    var mins = Math.round((s.endMs - s.startMs) / 60000);
+    var left = document.createElement("span");
+    left.textContent = new Date(s.startMs).toLocaleString("pt-BR") + " → " +
+      (s.ongoing ? "em andamento na última leitura" : new Date(s.endMs).toLocaleTimeString("pt-BR")) +
+      " · " + Math.floor(mins / 60) + " h " + (mins % 60) + " min";
+    var right = document.createElement("strong");
+    right.textContent = L.fmtKwh(s.kwh) + " · pico " + L.fmtW(s.maxW);
+    li.appendChild(left); li.appendChild(right); ul.appendChild(li);
+  });
+  drawCharts(dev);
+}
+
+/* ---------- gráficos (canvas puro) ---------- */
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+function setupCanvas(cv) {
+  var ratio = window.devicePixelRatio || 1;
+  var w = cv.clientWidth || cv.parentElement.clientWidth - 40;
+  var h = 180;
+  cv.width = w * ratio; cv.height = h * ratio; cv.style.height = h + "px";
+  var ctx = cv.getContext("2d"); ctx.scale(ratio, ratio);
+  return { ctx: ctx, w: w, h: h };
+}
+function drawCharts(dev) {
+  if (!dev) return;
+  drawPower(dev); drawDays(dev);
+}
+function drawPower(dev) {
+  var cv = $("chart-power"), samples = (dev.samples || []).slice().sort(function (a, b) { return a.t - b.t; });
+  $("chart-power-empty").hidden = samples.length > 1;
+  cv.hidden = samples.length <= 1;
+  if (samples.length <= 1) return;
+  var s = setupCanvas(cv), ctx = s.ctx, pad = 34;
+  var maxW = Math.max.apply(null, samples.map(function (x) { return x.w; }).concat([10]));
+  var t0 = samples[0].t, t1 = samples[samples.length - 1].t || t0 + 1;
+  ctx.strokeStyle = cssVar("--stroke"); ctx.fillStyle = cssVar("--muted");
+  ctx.font = "12px 'Segoe UI', sans-serif";
+  [0, 0.5, 1].forEach(function (f) {
+    var y = s.h - 24 - f * (s.h - 44);
+    ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(s.w - 8, y); ctx.stroke();
+    ctx.fillText(L.fmtW(maxW * f), 2, y + 4);
+  });
+  ctx.strokeStyle = cssVar("--accent-light"); ctx.lineWidth = 2.4; ctx.beginPath();
+  var started = false, prev = null;
+  samples.forEach(function (x) {
+    var px = pad + ((x.t - t0) / Math.max(1, t1 - t0)) * (s.w - pad - 10);
+    var py = s.h - 24 - (x.w / maxW) * (s.h - 44);
+    if (!started || (prev && x.t - prev.t > 45 * 60000)) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+    started = true; prev = x;
+  });
+  ctx.stroke();
+  ctx.fillStyle = cssVar("--muted");
+  ctx.fillText(new Date(t0).toLocaleString("pt-BR"), pad, s.h - 6);
+  var endLabel = new Date(t1).toLocaleString("pt-BR");
+  ctx.fillText(endLabel, Math.max(pad, s.w - 8 - ctx.measureText(endLabel).width), s.h - 6);
+}
+function drawDays(dev) {
+  var cv = $("chart-days");
+  var days = (dev.summaries || []).slice().sort(function (a, b) { return a.dia < b.dia ? -1 : 1; }).slice(-14);
+  $("chart-days-empty").hidden = days.length > 0;
+  cv.hidden = days.length === 0;
+  if (!days.length) return;
+  var s = setupCanvas(cv), ctx = s.ctx, pad = 34;
+  var maxK = Math.max.apply(null, days.map(function (d) { return d.kwh_estimado || 0; }).concat([0.1]));
+  var bw = (s.w - pad - 10) / days.length;
+  ctx.font = "11px 'Segoe UI', sans-serif";
+  days.forEach(function (d, i) {
+    var bh = ((d.kwh_estimado || 0) / maxK) * (s.h - 52);
+    var x = pad + i * bw + 3, y = s.h - 28 - bh;
+    ctx.fillStyle = cssVar("--accent");
+    ctx.beginPath(); ctx.roundRect(x, y, Math.max(4, bw - 6), bh, 4); ctx.fill();
+    ctx.fillStyle = cssVar("--muted");
+    ctx.fillText(d.dia.slice(8) + "/" + d.dia.slice(5, 7), x, s.h - 12);
+    if (bw > 42) ctx.fillText(L.fmtNum(d.kwh_estimado, 2), x, y - 5);
+  });
+  ctx.fillStyle = cssVar("--muted");
+  ctx.fillText("kWh", 2, 14);
+}
+
+/* ---------- dados / login ---------- */
+function setBusy(busy) { $("btn-refresh").disabled = busy; $("btn-login").disabled = busy; }
+function refresh() {
+  if (state.demo) { state.data = demoData(); render(); return Promise.resolve(); }
+  if (!inTauri()) return Promise.resolve();
+  setBusy(true);
+  return invoke("fetch_dashboard").then(function (data) {
+    state.data = data; render(); refreshVaultStatus();
+  }).catch(function (e) {
+    $("panel-status").textContent = "Não consegui ler os dados sincronizados: " + e;
+    if (!state.data) { show("login"); $("login-status").textContent = String(e); }
+  }).finally(function () { setBusy(false); });
+}
+function checkAuth() {
+  if (!inTauri()) {
+    $("login-status").textContent =
+      "Prévia no navegador: o login de verdade roda no app Windows. Use a demonstração para ver o painel.";
+    return;
+  }
+  invoke("auth_status").then(function (st) {
+    if (!st.configured) {
+      var w = $("login-config-warn");
+      w.hidden = false;
+      w.textContent = "Este build ainda não tem o cliente OAuth de desktop do Google " +
+        "configurado (passo único do dono do projeto — veja docs/CONFIGURAR-LOGIN-GOOGLE.md). " +
+        "A demonstração continua disponível e nenhum dado real é lido sem login.";
+      $("btn-login").disabled = true;
+    }
+    $("account-info").textContent = st.signedIn
+      ? "Conectado como " + (st.email || st.name || "conta Google") + " (sessão no cofre do Windows)."
+      : "Não conectado.";
+    if (st.signedIn) refresh();
+  }).catch(function (e) { $("login-status").textContent = String(e); });
+}
+
+/* Polling honesto: só com janela visível; minimizada/oculta = pausa total. */
+function schedulePolling() {
+  if (state.timer) clearInterval(state.timer);
+  state.timer = setInterval(function () {
+    if (document.hidden || !document.hasFocus()) return;
+    if (state.data && !state.demo) refresh();
+  }, 5 * 60000);
+}
+document.addEventListener("visibilitychange", function () {
+  if (document.hidden && $("opt-vault-lock-hide").checked && state.vaultUnlocked) lockVault();
+  if (!document.hidden && state.data && !state.demo) refresh();
+});
+window.addEventListener("focus", function () {
+  if (state.data && !state.demo) refresh();
+});
+window.addEventListener("resize", function () { if (state.data) drawCharts(currentDevice()); });
+window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", function () {
+  if (state.autoTheme) applyTheme(resolveAutoTheme());
+});
+
+/* ---------- eventos ---------- */
+$("btn-demo").addEventListener("click", function () {
+  state.demo = true; state.data = demoData(); state.deviceIndex = 0; render();
+});
+$("btn-exit-demo").addEventListener("click", function () {
+  state.demo = false; state.data = null; render(); checkAuth();
+});
+$("btn-refresh").addEventListener("click", refresh);
+$("btn-login").addEventListener("click", function () {
+  setBusy(true);
+  $("login-status").textContent = "Abrindo o navegador do Windows para entrar com o Google…";
+  invoke("login_google").then(function () {
+    $("login-status").textContent = "Login concluído. Lendo os dados sincronizados…";
+    return checkAuth(), refresh();
+  }).catch(function (e) {
+    $("login-status").textContent = "Não consegui entrar: " + e;
+  }).finally(function () { setBusy(false); });
+});
+$("btn-logout").addEventListener("click", function () {
+  lockVault();
+  invoke("logout").then(function () {
+    state.data = null; state.demo = false; render(); checkAuth(); show("login");
+  }).catch(function (e) { $("account-info").textContent = String(e); });
+});
+$("btn-settings").addEventListener("click", function () { show("settings"); loadSettings(); });
+$("btn-close-settings").addEventListener("click", function () { render(); });
+$("opt-auto-theme").addEventListener("change", function (e) {
+  state.autoTheme = e.target.checked;
+  localStorage.setItem("ts-auto-theme", state.autoTheme ? "1" : "0");
+  applyTheme(currentThemeChoice());
+});
+$("opt-autostart").addEventListener("change", function (e) {
+  invoke("set_autostart", { enabled: e.target.checked }).catch(function (err) {
+    e.target.checked = !e.target.checked;
+    $("update-status").textContent = "Iniciar com o Windows: " + err;
+  });
+});
+$("opt-tray").addEventListener("change", function (e) {
+  localStorage.setItem("ts-close-to-tray", e.target.checked ? "1" : "0");
+  invoke("set_close_to_tray", { enabled: e.target.checked }).catch(function () {});
+});
+
+/* ---------- cofre de chaves + comando (senha só passa ao Rust) ---------- */
+function currentHash() {
+  var dev = currentDevice();
+  return dev && dev.hash ? dev.hash : "";
+}
+function renderVault() {
+  var dev = currentDevice();
+  var inVault = state.vaultDevices.some(function (d) { return d.hash === currentHash(); });
+  var canCommand = state.vaultUnlocked && inVault && !state.demo && !state.plugBusy;
+  $("btn-plug-on").disabled = !canCommand;
+  $("btn-plug-off").disabled = !canCommand;
+  $("btn-vault-lock").hidden = !state.vaultUnlocked;
+  $("vault-password").hidden = state.vaultUnlocked;
+  $("btn-vault-unlock").hidden = state.vaultUnlocked;
+  if (state.demo) {
+    $("vault-status").textContent = "Demonstração: comando desativado.";
+    $("plug-status").textContent = "Demonstração com dados de exemplo — nada é comandado.";
+  } else if (state.vaultUnlocked && dev && !inVault) {
+    $("plug-status").textContent =
+      "Esta tomada não está no cofre. Atualize o cofre no celular (Ajustes → Cofre de chaves).";
+  } else if (state.vaultUnlocked) {
+    $("plug-status").textContent = "Cofre desbloqueado. Desligar pede confirmação.";
+  }
+}
+function refreshVaultStatus() {
+  if (!inTauri() || state.demo) { renderVault(); return; }
+  invoke("vault_status").then(function (st) {
+    state.vaultUnlocked = !!st.unlocked;
+    state.vaultDevices = st.devices || [];
+    $("vault-status").textContent = !st.exists
+      ? (st.message || "Nenhum cofre criado ainda.")
+      : st.unlocked
+        ? "🔓 Cofre desbloqueado (" + state.vaultDevices.length + " tomada(s)). Bloqueia sozinho em 30 min."
+        : "🔒 Cofre encontrado (" + (st.deviceCount || 0) + " tomada(s)), criado/atualizado em " +
+          new Date(st.updatedAtMs).toLocaleString("pt-BR") + ". Digite a senha para liberar o comando.";
+    renderVault(); refreshHelloStatus();
+  }).catch(function (e) {
+    $("vault-status").textContent = "Não consegui verificar o cofre: " + e;
+    renderVault();
+  });
+}
+function lockVault() {
+  if (inTauri()) invoke("vault_lock").catch(function () {});
+  state.vaultUnlocked = false; state.vaultDevices = [];
+  $("vault-password").value = "";
+  $("vault-status").textContent = "🔒 Cofre bloqueado. As chaves saíram da memória.";
+  $("plug-status").textContent = "Comando bloqueado: desbloqueie o cofre de chaves abaixo.";
+  renderVault();
+}
+$("btn-vault-unlock").addEventListener("click", function () {
+  var password = $("vault-password").value;
+  if (!password) { $("vault-status").textContent = "Digite a senha do cofre."; return; }
+  $("btn-vault-unlock").disabled = true;
+  $("vault-status").textContent = "Abrindo o cofre (a senha é conferida com calma, leva um instante)…";
+  invoke("vault_unlock", { password: password, rememberHello: $("opt-vault-hello-remember").checked }).then(function (st) {
+    $("vault-password").value = "";
+    state.vaultUnlocked = true; state.vaultDevices = st.devices || [];
+    $("vault-status").textContent = "🔓 Cofre desbloqueado. Bloqueia sozinho em 30 min.";
+    renderVault(); refreshPlugState();
+  }).catch(function (e) {
+    $("vault-password").value = "";
+    $("vault-status").textContent = "Não abriu: " + e;
+  }).finally(function () { $("btn-vault-unlock").disabled = false; });
+});
+$("vault-password").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") $("btn-vault-unlock").click();
+});
+$("btn-vault-lock").addEventListener("click", lockVault);
+function refreshHelloStatus() {
+  if (!inTauri() || state.demo) return;
+  invoke("vault_hello_status").then(function (st) {
+    var show = !!(st && st.platform && st.saved) && !state.vaultUnlocked;
+    $("btn-vault-hello").hidden = !show;
+    $("btn-vault-hello-disable").hidden = !(st && st.saved);
+  }).catch(function () {});
+}
+$("btn-vault-hello").addEventListener("click", function () {
+  $("btn-vault-hello").disabled = true;
+  $("vault-status").textContent = "Confirme no Windows Hello…";
+  invoke("vault_unlock_hello").then(function (st) {
+    state.vaultUnlocked = true; state.vaultDevices = st.devices || [];
+    $("vault-status").textContent = "🔓 Cofre desbloqueado com Windows Hello. Bloqueia sozinho em 30 min.";
+    renderVault(); refreshPlugState(); refreshHelloStatus();
+  }).catch(function (e) {
+    $("vault-status").textContent = "Não abriu: " + e;
+  }).finally(function () { $("btn-vault-hello").disabled = false; });
+});
+$("btn-vault-hello-disable").addEventListener("click", function () {
+  invoke("vault_hello_disable").then(function () {
+    $("opt-vault-hello-remember").checked = false;
+    $("vault-status").textContent = "Senha esquecida neste PC. O Windows Hello não desbloqueia mais o cofre aqui.";
+    refreshHelloStatus();
+  }).catch(function () {});
+});
+$("opt-vault-lock-hide").checked = localStorage.getItem("ts-vault-lock-hide") !== "0";
+$("opt-vault-lock-hide").addEventListener("change", function (e) {
+  localStorage.setItem("ts-vault-lock-hide", e.target.checked ? "1" : "0");
+});
+function refreshPlugState() {
+  if (!state.vaultUnlocked || !currentHash()) return;
+  invoke("plug_state", { hash: currentHash() }).then(function (s) {
+    var age = "leitura de agora";
+    $("plug-status").textContent =
+      (s.online === false ? "⚠ Tomada offline na Tuya. " : "") +
+      (s.on === true ? "Ligada" : s.on === false ? "Desligada" : "Estado desconhecido") +
+      (s.powerW != null ? " · " + s.powerW.toFixed(1).replace(".", ",") + " W" : "") +
+      " (" + age + ").";
+  }).catch(function (e) { $("plug-status").textContent = "Leitura ao vivo falhou: " + e; });
+}
+function plugCommand(on) {
+  var dev = currentDevice();
+  if (!dev || state.plugBusy) return;
+  // Preso à tomada de origem: hash capturado antes da confirmação.
+  var hash = dev.hash || "";
+  if (!on && !window.confirm("Desligar " + (dev.name || "a tomada") +
+      " agora? Se o PC estiver ligado, ele perde energia na hora.")) return;
+  state.plugBusy = true; renderVault();
+  $("plug-status").textContent = on ? "Ligando…" : "Desligando…";
+  invoke("plug_command", { hash: hash, on: on, confirmed: !on })
+    .then(function (r) {
+      $("plug-status").textContent = r.message;
+      refresh();
+    })
+    .catch(function (e) { $("plug-status").textContent = String(e); })
+    .finally(function () { state.plugBusy = false; renderVault(); });
+}
+$("btn-plug-on").addEventListener("click", function () { plugCommand(true); });
+$("btn-plug-off").addEventListener("click", function () { plugCommand(false); });
+
+/* ---------- atualização dentro do app ---------- */
+function demoUpdateResult() {
+  return {
+    available: true,
+    currentVersion: "3.0",
+    version: "3.1",
+    tag: "v3.1",
+    notes: "DEMONSTRAÇÃO — notas de exemplo, não é uma release real.\n\n" +
+      "- Android e Windows na mesma versão, com as mesmas notas.\n" +
+      "- No Windows, baixar e instalar direto pelo app, com SHA-256 conferido.",
+    publishedAt: "",
+    sizeBytes: 12 * 1024 * 1024,
+    url: "https://github.com/niscofer/tomadasmart-releases/releases",
+    message: "Demonstração da tela de atualização: nenhum download real será feito.",
+    demo: true,
+  };
+}
+function setUpdateBusy(busy) {
+  state.updateBusy = busy;
+  $("btn-check-update").disabled = busy;
+  $("btn-install-update").disabled = busy || !state.update;
+  $("btn-dismiss-update").disabled = busy;
+}
+function renderUpdate(result) {
+  if (result && result.currentVersion) {
+    $("app-version").textContent = "v" + result.currentVersion + " · Windows";
+    $("footer-version").textContent = "TomadaSmart v" + result.currentVersion + " para Windows";
+  }
+  state.update = result && result.available ? result : null;
+  state.updateArmed = false;
+  $("update-card").hidden = !state.update;
+  $("btn-install-update").textContent = "Baixar e instalar";
+  $("update-progress-wrap").hidden = true;
+  $("update-progress").value = 0;
+  if (!state.update) {
+    if (result && result.message) $("update-status").textContent = result.message;
+    return;
+  }
+  $("update-title").textContent = "Nova versão v" + result.version + " disponível";
+  var meta = ["Você está na v" + (result.currentVersion || "3.0"),
+    "instalador de " + L.fmtBytes(result.sizeBytes)];
+  if (result.publishedAt) {
+    var published = new Date(result.publishedAt);
+    if (!isNaN(published.getTime())) {
+      meta.push("publicada em " + published.toLocaleString("pt-BR"));
+    }
+  }
+  $("update-meta").textContent = meta.join(" · ");
+  $("update-message").textContent = result.message || "";
+  $("update-notes").textContent = result.notes || "Sem notas publicadas nesta release.";
+  $("update-status").textContent = result.message || "";
+  setUpdateBusy(false);
+}
+function checkUpdate(manual) {
+  if (state.updateBusy) return Promise.resolve();
+  if (state.demo || !inTauri()) {
+    if (manual) renderUpdate(demoUpdateResult());
+    return Promise.resolve();
+  }
+  setUpdateBusy(true);
+  if (manual) $("update-status").textContent = "Procurando na release oficial…";
+  return invoke("check_update").then(function (result) {
+    renderUpdate(result);
+    if (manual && result && result.available) {
+      $("update-card").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }).catch(function (e) {
+    if (manual) $("update-status").textContent = "Não consegui procurar atualização: " + e;
+  }).finally(function () { setUpdateBusy(false); });
+}
+function updatePhaseLabel(progress) {
+  var phases = {
+    checking: "Conferindo a release e o SHA-256 publicado…",
+    downloading: "Baixando o instalador…",
+    verifying: "Conferindo o SHA-256 do instalador…",
+    installing: "SHA-256 conferido. Abrindo o instalador…",
+  };
+  var label = phases[progress.phase] || "Atualizando…";
+  if (progress.totalBytes) {
+    label += " " + L.fmtBytes(progress.downloadedBytes) + " de " +
+      L.fmtBytes(progress.totalBytes) + " (" + progress.percent + "%)";
+  }
+  return label;
+}
+function showUpdateProgress(progress) {
+  $("update-progress-wrap").hidden = false;
+  $("update-progress").value = progress.percent || 0;
+  $("update-progress-label").textContent = updatePhaseLabel(progress);
+}
+function installUpdate() {
+  if (!state.update || state.updateBusy) return;
+  if (!state.updateArmed) {
+    state.updateArmed = true;
+    $("btn-install-update").textContent =
+      "Confirmar: baixar, conferir e instalar v" + state.update.version;
+    $("update-message").textContent =
+      "Ao confirmar, o app baixa o instalador da release oficial, confere " +
+      "tamanho e SHA-256 e só então abre o instalador. Este app fecha " +
+      "para a instalação continuar.";
+    return;
+  }
+  setUpdateBusy(true);
+  showUpdateProgress({ phase: "checking", downloadedBytes: 0,
+    totalBytes: state.update.sizeBytes || 0, percent: 0 });
+
+  if (state.update.demo || !inTauri()) {
+    var steps = [
+      { phase: "downloading", downloadedBytes: 6 * 1024 * 1024, totalBytes: 12 * 1024 * 1024, percent: 50 },
+      { phase: "verifying", downloadedBytes: 12 * 1024 * 1024, totalBytes: 12 * 1024 * 1024, percent: 100 },
+      { phase: "installing", downloadedBytes: 12 * 1024 * 1024, totalBytes: 12 * 1024 * 1024, percent: 100 },
+    ];
+    steps.forEach(function (progress, i) {
+      setTimeout(function () {
+        showUpdateProgress(progress);
+        if (i === steps.length - 1) {
+          $("update-message").textContent =
+            "Demonstração concluída: no app Windows real, o instalador conferido abriria agora.";
+          setUpdateBusy(false);
+          state.updateArmed = false;
+          $("btn-install-update").textContent = "Baixar e instalar";
+        }
+      }, 450 * (i + 1));
+    });
+    return;
+  }
+
+  var channel = new window.__TAURI__.core.Channel();
+  channel.onmessage = showUpdateProgress;
+  invoke("install_update", { expectedVersion: state.update.version, onProgress: channel }).then(function (result) {
+    $("update-message").textContent = result.message;
+    $("update-status").textContent = result.message;
+  }).catch(function (e) {
+    $("update-message").textContent = "Não instalei nada: " + e;
+    $("update-status").textContent = "Não instalei nada: " + e;
+    state.updateArmed = false;
+    $("btn-install-update").textContent = "Baixar e instalar";
+  }).finally(function () { setUpdateBusy(false); });
+}
+$("btn-check-update").addEventListener("click", function () { checkUpdate(true); });
+$("btn-install-update").addEventListener("click", installUpdate);
+$("btn-dismiss-update").addEventListener("click", function () {
+  $("update-card").hidden = true;
+  state.updateArmed = false;
+  $("btn-install-update").textContent = "Baixar e instalar";
+});
+$("btn-open-release").addEventListener("click", function () {
+  if (!state.update || !state.update.url) return;
+  if (inTauri()) invoke("open_external", { url: state.update.url }).catch(function () {});
+  else window.open(state.update.url, "_blank", "noopener");
+});
+function loadSettings() {
+  $("opt-auto-theme").checked = state.autoTheme;
+  $("opt-tray").checked = localStorage.getItem("ts-close-to-tray") === "1";
+  if (inTauri()) {
+    invoke("get_autostart").then(function (v) { $("opt-autostart").checked = !!v; })
+      .catch(function () {});
+    invoke("set_close_to_tray", { enabled: $("opt-tray").checked }).catch(function () {});
+  }
+}
+
+/* ---------- início ---------- */
+buildThemeGrid();
+applyTheme(currentThemeChoice());
+schedulePolling();
+// Auto-lock real: confere o cofre a cada minuto mesmo com a janela
+// oculta (o Rust bloqueia ao passar de 30 min desbloqueado).
+setInterval(function () {
+  if (state.vaultUnlocked && !state.demo) refreshVaultStatus();
+}, 60000);
+var params = new URLSearchParams(location.search);
+if (params.get("update") === "1") {
+  state.demo = true; state.data = demoData(); render(); renderUpdate(demoUpdateResult());
+} else if (params.get("demo") === "1") {
+  state.demo = true; state.data = demoData(); render();
+} else if (params.get("settings") === "1") {
+  state.demo = true; state.data = demoData(); render(); show("settings"); loadSettings();
+} else {
+  render(); checkAuth(); checkUpdate(false);
+}
