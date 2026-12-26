@@ -44,7 +44,8 @@ for path in sorted(ROOT.rglob("*")):
         text = path.read_text(encoding="utf-8", errors="strict")
     except (UnicodeDecodeError, OSError):
         continue
-    rel = str(path.relative_to(ROOT))
+    # as_posix: no Windows str() usa "\" e a exceção do lib.rs nunca casaria.
+    rel = path.relative_to(ROOT).as_posix()
     for name, pattern in PATTERNS:
         for match in pattern.finditer(text):
             if name.startswith("apiKey") and rel == ALLOWED_FIREBASE_KEY_FILE:
