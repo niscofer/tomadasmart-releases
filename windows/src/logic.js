@@ -1,0 +1,153 @@
+// TomadaSmart Windows — lógica pura (sem DOM, sem rede).
+// Carregada no navegador/Tauri e testável com Node (tests/logic.test.js).
+// Regra da casa: nunca inventar dado. Sem leitura = null / "sem coleta",
+// nunca zero disfarçado de medição.
+(function (global) {
+  "use strict";
+
+  function fmtNum(v, digits) {
+    if (v === null || v === undefined || !isFinite(v)) return "—";
+    return Number(v).toLocaleString("pt-BR", {
+      minimumFractionDigits: digits, maximumFractionDigits: digits,
+    });
+  }
+  function fmtW(v) {
+    if (v === null || v === undefined || !isFinite(v)) return "sem leitura";
+    if (Math.abs(v) >= 1000) return fmtNum(v / 1000, 2) + " kW";
+    return fmtNum(v, v < 10 ? 1 : 0) + " W";
+  }
+  function fmtKwh(v) {
+    if (v === null || v === undefined || !isFinite(v)) return "sem coleta";
+    return fmtNum(v, v < 1 ? 3 : 2) + " kWh";
+  }
+  function fmtBrl(v) {
+    if (v === null || v === undefined || !isFinite(v)) return "—";
+    return "R$ " + fmtNum(v, 2);
+  }
+
+  // Idade do dado, sempre visível. ts em ms; now injetável p/ teste.
+  function ageLabel(ts, now) {
+    if (!ts || !isFinite(ts)) return "idade desconhecida";
+    var diff = (now || Date.now()) - ts;
+    if (diff < 0) return "agora (relógio adiantado?)";
+    var min = Math.floor(diff / 60000);
+    if (min < 1) return "há menos de 1 min";
+    if (min < 60) return "há " + min + " min";
+    var h = Math.floor(min / 60);
+    if (h < 24) return "há " + h + " h" + (min % 60 ? " " + (min % 60) + " min" : "");
+    var d = Math.floor(h / 24);
+    return "há " + d + (d === 1 ? " dia" : " dias") + (h % 24 ? " e " + (h % 24) + " h" : "");
+  }
+
+  // Leitura "velha": coleta do celular é ~15 min e a sincronização pode
+  // demorar mais. Acima de 45 min o painel pinta de cinza e rotula.
+  function isStale(ts, now) {
+    if (!ts || !isFinite(ts)) return true;
+    return (now || Date.now()) - ts > 45 * 60000;
+  }
+
+  function dayKey(date) {
+    var d = date instanceof Date ? date : new Date(date);
+    var m = String(d.getMonth() + 1).padStart(2, "0");
+    var day = String(d.getDate()).padStart(2, "0");
+    return d.getFullYear() + "-" + m + "-" + day;
+  }
+
+  // Ciclo de faturamento: começa no dia `billingDay` (1..28) mais recente.
+  function cycleRange(billingDay, now) {
+    var day = Math.min(28, Math.max(1, parseInt(billingDay, 10) || 1));
+    var d = new Date(now || Date.now());
+    var start = new Date(d.getFullYear(), d.getMonth(), day);
+    if (d < start) start = new Date(d.getFullYear(), d.getMonth() - 1, day);
+    var end = new Date(start.getFullYear(), start.getMonth() + 1, day);
+    return { start: start, end: end, startKey: dayKey(start), endKey: dayKey(end) };
+  }
+
+  // Soma resumos diários dentro de [startKey, endKey). Dia sem resumo
+  // NÃO entra como zero: devolve também quantos dias têm coleta.
+  function sumSummaries(summaries, startKey, endKey) {
+    var kwh = 0, custo = 0, dias = 0, temCusto = false;
+    (summaries || []).forEach(function (s) {
+      if (!s || !s.dia || s.dia < startKey || (endKey && s.dia >= endKey)) return;
+      if (isFinite(s.kwh_estimado)) { kwh += s.kwh_estimado; dias++; }
+      if (isFinite(s.custo_estimado_brl)) { custo += s.custo_estimado_brl; temCusto = true; }
+    });
+    return { kwh: dias ? kwh : null, custo: temCusto ? custo : null, diasComColeta: dias };
+  }
+
+  // Sessões de uso a partir das leituras sincronizadas (estimativa,
+  // mesmos limiares do Android: ativo >= sessionActiveW; encerra após
+  // sessionIdleEndMin abaixo do limiar; descarta < sessionMinMin).
+  // Lacuna > 30 min sem leitura encerra a sessão (sem inventar o meio).
+  function detectSessions(samples, cfg) {
+    cfg = cfg || {};
+    var activeW = isFinite(cfg.activeW) ? cfg.activeW : 15;
+    var idleEndMs = (isFinite(cfg.idleEndMin) ? cfg.idleEndMin : 30) * 60000;
+    var minMs = (isFinite(cfg.minMin) ? cfg.minMin : 10) * 60000;
+    var list = (samples || []).filter(function (s) {
+      return s && isFinite(s.t) && isFinite(s.w);
+    }).slice().sort(function (a, b) { return a.t - b.t; });
+    var sessions = [], cur = null, lastActive = null, prev = null;
+    function close(endMs, ongoing) {
+      if (!cur) return;
+      cur.endMs = endMs; cur.ongoing = !!ongoing;
+      if (cur.endMs - cur.startMs >= minMs || ongoing) sessions.push(cur);
+      cur = null; lastActive = null;
+    }
+    list.forEach(function (s) {
+      if (cur && prev && s.t - prev.t > 30 * 60000) close(prev.t, false);
+      if (s.on && s.w >= activeW) {
+        if (!cur) cur = { startMs: s.t, endMs: s.t, kwh: 0, maxW: s.w, samples: 0 };
+        lastActive = s.t;
+      }
+      if (cur) {
+        cur.samples++;
+        if (s.w > cur.maxW) cur.maxW = s.w;
+        if (prev && prev.t >= cur.startMs && s.t - prev.t <= 30 * 60000) {
+          cur.kwh += ((prev.w + s.w) / 2) * ((s.t - prev.t) / 3600000) / 1000;
+        }
+        if (lastActive !== null && s.t - lastActive >= idleEndMs) close(lastActive, false);
+      }
+      prev = s;
+    });
+    if (cur) close(prev ? prev.t : cur.startMs, true);
+    return sessions.reverse();
+  }
+
+  function fmtBytes(v) {
+    if (!isFinite(v) || v < 0) return "tamanho desconhecido";
+    if (v < 1024) return Math.round(v) + " B";
+    if (v < 1024 * 1024) return fmtNum(v / 1024, 1) + " KB";
+    return fmtNum(v / (1024 * 1024), 1) + " MB";
+  }
+
+  // Comparação de versão para a UI (o Rust continua sendo a autoridade:
+  // ele só oferece versão estritamente maior, sem downgrade).
+  function parseVersion(v) {
+    var m = /^v?(\d+)\.(\d+)(?:\.(\d+))?$/.exec(String(v || "").trim());
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3] || 0)] : null;
+  }
+  function compareVersions(a, b) {
+    var pa = parseVersion(a), pb = parseVersion(b);
+    if (!pa || !pb) return null;
+    for (var i = 0; i < 3; i++) {
+      if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+    }
+    return 0;
+  }
+
+  function parseBrNumber(v) {
+    if (v === null || v === undefined) return null;
+    if (typeof v === "number") return isFinite(v) ? v : null;
+    var n = parseFloat(String(v).replace(/\./g, "").replace(",", "."));
+    return isFinite(n) ? n : null;
+  }
+
+  var api = { fmtNum: fmtNum, fmtW: fmtW, fmtKwh: fmtKwh, fmtBrl: fmtBrl,
+    ageLabel: ageLabel, isStale: isStale, dayKey: dayKey,
+    cycleRange: cycleRange, sumSummaries: sumSummaries,
+    detectSessions: detectSessions, parseBrNumber: parseBrNumber,
+    fmtBytes: fmtBytes, parseVersion: parseVersion, compareVersions: compareVersions };
+  global.TomadaLogic = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof window !== "undefined" ? window : globalThis);
