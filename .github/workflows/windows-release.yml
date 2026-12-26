@@ -1,0 +1,184 @@
+# TomadaSmart Windows — build do instalador no GitHub Actions (grátis em
+# repositório público). Este arquivo vive em .github/workflows/ na RAIZ do
+# repo niscofer/tomadasmart-releases; o código-fonte fica em windows/.
+#
+# Lançamento combinado (Android + Windows, mesma versão/notas/release):
+# 1. Fonte Windows commitada e tag vX.Y criada sobre esse commit.
+# 2. Hermes publica a release vX.Y com APK Android + latest.json.
+# 3. Este workflow compila a partir da TAG (nunca do HEAD solto), confere
+#    tag == versões do projeto e anexa setup.exe (+ .msi +
+#    SHA256SUMS-windows.txt) à MESMA release. O app Windows usa esse
+#    .exe + checksum para atualizar dentro dele.
+# 4. Pré-requisitos: secrets TOMADAS_WINDOWS_GOOGLE_CLIENT_ID e
+#    TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET. Sem eles, para com erro claro.
+name: Windows (instalador Tauri)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release combinada (ex.: v3.0)"
+        required: true
+        default: "v3.0"
+      publish_asset:
+        description: "Anexar o instalador à release dessa tag?"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: windows
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Validar tag e versões do projeto
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+(\.\d+)?$') {
+            Write-Error "Tag fora do padrão vX.Y/vX.Y.Z: $env:RELEASE_TAG"
+            exit 1
+          }
+          $version = $env:RELEASE_TAG.TrimStart('v')
+          $parts = $version.Split('.')
+          $semver = if ($parts.Count -eq 2) { "$version.0" } else { $version }
+          $package = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargo = Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "([^"]+)"' |
+            Select-Object -First 1
+          $cargoVersion = $cargo.Matches[0].Groups[1].Value
+          foreach ($found in @($package, $tauri, $cargoVersion)) {
+            if ($found -ne $semver) {
+              Write-Error "Versão do projeto ($found) não bate com a tag $env:RELEASE_TAG ($semver)"
+              exit 1
+            }
+          }
+          "RELEASE_VERSION=$version" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_SEMVER=$semver" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Sherlock — varredura de segredos
+        shell: pwsh
+        run: python scripts/leak-scan.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Testes da lógica e do Rust
+        shell: pwsh
+        run: |
+          node tests/logic.test.js
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Instalar CLI do Tauri
+        run: npm install --no-audit --no-fund
+
+      - name: Limpar bundles e dist de execuções anteriores
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue src-tauri/target/release/bundle
+          New-Item -ItemType Directory -Force dist | Out-Null
+
+      - name: Compilar instaladores (NSIS .exe + MSI, sem assinatura)
+        shell: pwsh
+        env:
+          TOMADAS_WINDOWS_GOOGLE_CLIENT_ID: ${{ secrets.TOMADAS_WINDOWS_GOOGLE_CLIENT_ID }}
+          TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET: ${{ secrets.TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if (-not $env:TOMADAS_WINDOWS_GOOGLE_CLIENT_ID) {
+            Write-Error "Falta o secret TOMADAS_WINDOWS_GOOGLE_CLIENT_ID (cliente OAuth Desktop app). Veja windows/docs/CONFIGURAR-LOGIN-GOOGLE.md"
+            exit 1
+          }
+          if (-not $env:TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET) {
+            Write-Error "Falta o secret TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET. Veja windows/docs/CONFIGURAR-LOGIN-GOOGLE.md"
+            exit 1
+          }
+          npm run tauri build -- --bundles nsis,msi
+
+      - name: Renomear assets e gerar SHA-256
+        shell: pwsh
+        run: |
+          $expectedExe = "TomadaSmart_$($env:RELEASE_SEMVER)_x64-setup.exe"
+          $exeFiles = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe -ErrorAction SilentlyContinue)
+          if ($exeFiles.Count -ne 1 -or $exeFiles[0].Name -ne $expectedExe) {
+            Write-Error "Esperava exatamente $expectedExe; achei: $($exeFiles.Name -join ', ')"
+            exit 1
+          }
+          $msiFiles = @(Get-ChildItem src-tauri/target/release/bundle/msi/*.msi -ErrorAction SilentlyContinue)
+          if ($msiFiles.Count -gt 1) {
+            Write-Error "Mais de um MSI gerado: $($msiFiles.Name -join ', ')"
+            exit 1
+          }
+          Copy-Item $exeFiles[0].FullName "dist/TomadaSmart-Windows-$($env:RELEASE_TAG)-setup.exe"
+          if ($msiFiles.Count -eq 1) {
+            Copy-Item $msiFiles[0].FullName "dist/TomadaSmart-Windows-$($env:RELEASE_TAG).msi"
+          }
+          Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Set-Content dist/SHA256SUMS-windows.txt -Encoding ascii
+          Get-Content dist/SHA256SUMS-windows.txt
+          $expected = "TomadaSmart-Windows-$($env:RELEASE_TAG)-setup.exe"
+          $line = Get-Content dist/SHA256SUMS-windows.txt |
+            Where-Object { $_ -match "^[0-9a-f]{64}\s+$([regex]::Escape($expected))$" }
+          if (@($line).Count -ne 1) {
+            Write-Error "SHA256SUMS-windows.txt sem exatamente uma linha de $expected; o update dentro do app não sairia"
+            exit 1
+          }
+
+      - name: Guardar instalador como artifact da execução
+        uses: actions/upload-artifact@v4
+        with:
+          name: tomadasmart-windows-${{ inputs.tag }}
+          path: windows/dist/*
+          if-no-files-found: error
+
+  publish-windows:
+    if: ${{ inputs.publish_asset }}
+    needs: build-windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Baixar instaladores compilados
+        uses: actions/download-artifact@v4
+        with:
+          name: tomadasmart-windows-${{ inputs.tag }}
+          path: dist
+
+      - name: Anexar à mesma release do Android
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+(\.\d+)?$') {
+            Write-Error "Tag fora do padrão vX.Y/vX.Y.Z: $env:RELEASE_TAG"
+            exit 1
+          }
+          $files = (Get-ChildItem dist -File | Sort-Object Name).FullName
+          if (-not $files) { Write-Error "Nenhum asset para publicar"; exit 1 }
+          gh release upload $env:RELEASE_TAG $files --clobber --repo niscofer/tomadasmart-releases
