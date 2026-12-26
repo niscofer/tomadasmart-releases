@@ -1,69 +1,64 @@
-# TomadaSmart ⚡
+# TomadaSmart — Android + Windows
 
-App Android para monitorar e controlar uma **tomada inteligente
-Wi-Fi com medição de consumo** do ecossistema **Tuya / Smart Life**
-(criado para uma Kateluo 16A ligada ao PC). Este repositório é o
-canal oficial de atualização do app: cada versão nova sai aqui como
-release, e o próprio app verifica, baixa e instala a atualização.
+Dois aplicativos, **a mesma versão e as mesmas notas** a cada lançamento:
 
-## O que o app faz
+- **Android** — o app completo da tomada smart (Tuya/Smart Life): mede,
+  liga/desliga, histórico, widgets, tile, atalhos, regras, alertas,
+  sincronização com a conta Google e bloqueio opcional com
+  biometria/PIN do aparelho.
+- **Windows** (novo na v3.0) — painel no PC com as tomadas, a última
+  potência sincronizada (sempre com a idade do dado), consumo de
+  hoje/ciclo, gráficos e sessões, a partir dos dados que o celular
+  sincronizou para a sua conta — **e ligar/desligar pelo PC com o
+  cofre de chaves**: no celular (Ajustes → Cofre de chaves) as chaves
+  da Tuya sobem só criptografadas com uma senha sua (mínimo de 12
+  caracteres) para a sua área privada; no PC, só quem entrar na mesma
+  conta Google baixa o cofre e só abre com a senha digitada lá.
+  Desligar pede confirmação e o comando só é dado como feito após a
+  tomada confirmar. Apagar o cofre no celular revoga o acesso futuro
+  do PC (quem já abriu antes continua com as chaves até trocá-las na
+  Tuya). Opcional: desbloquear o cofre com Windows Hello marcando
+  "lembrar neste PC" — conveniência, não passkey; a senha digitada
+  continua sendo o caminho forte e a recuperação.
 
-- **Consumo em tempo real**: potência (W), tensão, corrente e energia
-  acumulada (kWh), atualizando a cada 15 segundos com o app aberto e
-  com gesto de puxar para baixo para atualizar na hora.
-- **Ligar e desligar remotamente**, de qualquer lugar, sempre com
-  confirmação antes de desligar.
-- **Custo estimado** no ritmo atual e consumo **até aqui** (hoje e
-  mês, até a última leitura real), com tarifa regional EDP São Paulo,
-  bandeira tarifária e impostos — sem projeção disfarçada e com
-  "sem coleta" quando não houve medição.
-- **Histórico e gráficos**: consumo por período, energia da semana,
-  mapa de calor por hora, tempo de uso/standby, linha do tempo de
-  eventos e exportação em CSV.
-- **4 widgets** para a tela inicial, responsivos ao tamanho colocado,
-  com botão de ligar/desligar sem abrir o app.
-- **Alertas**: muitas horas de consumo, standby longo e consumo
-  acima do padrão observado.
-- **Visual Material You** opcional (Android 12+): cores dinâmicas do
-  papel de parede no app e nos widgets.
-- **Login com conta Google (Firebase)**: sincroniza métricas,
-  histórico e configurações, com restauração em aparelho novo.
-- **Levar para outro celular**: exportar/importar configurações em
-  arquivo criptografado por senha.
-- **Atualização de dentro do app** (v2.4+): em Ajustes →
-  🔄 Atualizações, o app lê a release mais nova daqui, mostra as
-  novidades, baixa conferindo tamanho, hash e assinatura, e abre o
-  instalador do Android.
+> **Instalador Windows:** ainda depende da compilação no CI fechar e
+> do cliente OAuth Desktop/secrets configurados. Até o instalador
+> sair anexado à mesma release, não há instalador pronto para baixar
+> — sem promessa de data. O Android segue completo.
 
-## Instalar
+## Como instalar
 
-1. Baixe o APK da [release mais nova](https://github.com/niscofer/tomadasmart-releases/releases/latest).
-2. Toque no arquivo baixado e permita a instalação (pode ser preciso
-   autorizar "instalar apps desconhecidos" para o navegador).
-3. Abra o app e siga o mini tutorial de primeira conexão: ele explica
-   como criar o projeto gratuito na plataforma Tuya, vincular sua
-   conta Smart Life e pegar as chaves (Access ID, Access Secret e
-   Device ID) para colar em Ajustes.
-4. Para os widgets: segure um espaço vazio da tela inicial →
-   **Widgets** → **Tomada Smart**.
+### Android
+Baixe o `TomadaSmart-v3.0.apk` da release mais recente e instale.
+Depois da primeira instalação, as atualizações chegam **dentro do app**
+(Ajustes → Atualizações).
 
-## Atualizar
+### Windows (quando o instalador estiver na release)
+1. Baixe `TomadaSmart-Windows-v3.0-setup.exe` da **mesma release**
+   (o `.msi` é alternativa; a atualização interna usa o NSIS, então prefira o setup.exe) e, se quiser, confira o
+   SHA-256 em `SHA256SUMS-windows.txt`.
+2. **Aviso do SmartScreen:** este é um app pessoal e o instalador não é
+   assinado digitalmente, então o Windows pode mostrar "O Windows
+   protegeu o seu PC". Se — e somente se — você baixou daqui, clique em
+   **Mais informações → Executar assim mesmo**.
+3. Abra o app e entre com a **mesma conta Google** do Android. Painel
+   vazio? Sincronize antes no celular (Ajustes → Conta Google). Para
+   comandar, crie o cofre no celular (Ajustes → Cofre de chaves) e
+   digite a senha dele no PC.
+4. Depois da primeira instalação, o Windows também atualiza **dentro
+   do app**: ele mostra as novidades da mesma release do Android e,
+   com a sua confirmação, baixa o instalador conferindo o SHA-256
+   antes de abrir. Só versão maior é oferecida (sem downgrade).
 
-A partir da v2.4, não precisa baixar APK manualmente: abra
-**Ajustes → 🔄 Atualizações**, toque em verificar e, se houver versão
-nova, baixe e confirme a instalação na tela do Android. Seus dados,
-histórico e chaves são preservados.
+## Código-fonte
 
-## Histórico de versões
+O app Windows (Tauri, HTML/CSS/JS + Rust) vive na pasta `windows/`
+deste repositório e o instalador é compilado pelo GitHub Actions
+(`windows-latest`). Nenhum segredo fica no código: login Google no
+navegador do sistema, sessão no cofre do Windows, leitura apenas da
+área privada do próprio usuário e chaves da Tuya só cifradas no
+cofre, abertas em memória com a senha do dono.
 
-Veja o [CHANGELOG.md](CHANGELOG.md) com todas as versões, da v1.0 à
-atual, e os bugs/limites conhecidos.
+## Histórico
 
-## Suas chaves ficam no seu aparelho
-
-As chaves da Tuya (Access ID, Access Secret e Device ID) ficam
-**criptografadas somente no seu celular** e só são enviadas para a
-API oficial da Tuya. Elas não vão para este repositório, não são
-sincronizadas pelo Firebase e não aparecem em nenhum arquivo público.
-Na exportação para outro celular, incluí-las exige senha e o arquivo
-vai criptografado.
+Veja o [CHANGELOG.md](CHANGELOG.md) — um histórico só, para os dois apps.
