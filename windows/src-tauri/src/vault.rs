@@ -36,6 +36,7 @@ pub struct VaultDevice {
     pub hash: String,
 }
 
+#[derive(Clone)]
 pub struct UnlockedVault {
     access_id: String,
     access_secret: String,
@@ -568,6 +569,24 @@ fn find_device<'a>(vault: &'a UnlockedVault, hash: &str) -> Result<&'a VaultDevi
         .ok_or_else(|| "tomada não está no cofre; atualize o cofre no celular".to_string())
 }
 
+// O MutexGuard do cofre não pode atravessar .await (future !Send no
+// Tauri): clona o cofre sob a trava, opera na cópia e devolve só o
+// token Tuya renovado. A cópia é apagada (wipe) depois do uso.
+fn clone_unlocked(state: &AppState) -> Result<UnlockedVault, String> {
+    let slot = state.vault.unlocked.lock().map_err(|_| "cofre ocupado")?;
+    slot.as_ref().cloned().ok_or_else(|| "cofre bloqueado".to_string())
+}
+
+fn store_tuya_token(state: &AppState, vault: &UnlockedVault) {
+    if let Ok(mut slot) = state.vault.unlocked.lock() {
+        if let Some(current) = slot.as_mut() {
+            if current.vault_updated_at_ms == vault.vault_updated_at_ms {
+                current.tuya_token = vault.tuya_token.clone();
+            }
+        }
+    }
+}
+
 async fn read_plug_state(
     vault: &mut UnlockedVault,
     device_id: &str,
@@ -626,12 +645,18 @@ pub async fn plug_state(state: State<'_, AppState>, hash: String) -> Result<Valu
     if !state.vault.is_unlocked_fresh() {
         return Err("cofre bloqueado; digite a senha do cofre".into());
     }
-    let mut slot = state.vault.unlocked.lock().map_err(|_| "cofre ocupado")?;
-    let vault = slot.as_mut().ok_or("cofre bloqueado")?;
-    let device_id = find_device(vault, &hash)?.id.clone();
-    read_plug_state(vault, &device_id)
-        .await
-        .map_err(|e| format!("Tuya ({}): {}", e.code, e.msg))
+    let mut vault = clone_unlocked(&state)?;
+    let device_id = match find_device(&vault, &hash) {
+        Ok(d) => d.id.clone(),
+        Err(e) => {
+            vault.wipe();
+            return Err(e);
+        }
+    };
+    let result = read_plug_state(&mut vault, &device_id).await;
+    store_tuya_token(&state, &vault);
+    vault.wipe();
+    result.map_err(|e| format!("Tuya ({}): {}", e.code, e.msg))
 }
 
 fn ledger(app: &tauri::AppHandle, hash: &str, stage: &str, target: &str, detail: &str) {
@@ -726,10 +751,21 @@ async fn plug_command_inner(
     hash: &str,
     on: bool,
 ) -> Result<Value, String> {
+    let mut vault = clone_unlocked(state)?;
+    let result = plug_command_body(app, hash, on, &mut vault).await;
+    store_tuya_token(state, &vault);
+    vault.wipe();
+    result
+}
+
+async fn plug_command_body(
+    app: &tauri::AppHandle,
+    hash: &str,
+    on: bool,
+    vault: &mut UnlockedVault,
+) -> Result<Value, String> {
     let target = if on { "on" } else { "off" };
     ledger(app, hash, "intent", target, "windows");
-    let mut slot = state.vault.unlocked.lock().map_err(|_| "cofre ocupado")?;
-    let vault = slot.as_mut().ok_or("cofre bloqueado")?;
     let device = find_device(vault, hash)?.clone();
     // Estado fresco antes: offline/desconhecido não finge sucesso.
     let before = match read_plug_state(vault, &device.id).await {
@@ -878,7 +914,7 @@ fn hello_verify(hwnd_isize: isize) -> Result<(), String> {
     let result = (|| -> Result<(), String> {
         let availability = UserConsentVerifier::CheckAvailabilityAsync()
             .map_err(|e| format!("Windows Hello indisponível: {e}"))?
-            .get()
+            .join()
             .map_err(|e| format!("Windows Hello indisponível: {e}"))?;
         if availability != UserConsentVerifierAvailability::Available {
             return Err(
@@ -897,7 +933,7 @@ fn hello_verify(hwnd_isize: isize) -> Result<(), String> {
         }
         .map_err(|e| format!("Windows Hello indisponível: {e}"))?;
         let verified = op
-            .get()
+            .join()
             .map_err(|e| format!("Windows Hello não confirmou: {e}"))?;
         if verified == UserConsentVerificationResult::Verified {
             Ok(())
