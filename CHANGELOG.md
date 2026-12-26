@@ -6,6 +6,44 @@ release neste repositório; o histórico completo fica registrado aqui.
 A partir da v2.4, cada versão nova sai como release aqui no GitHub e
 pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
 
+## v3.0 — 26/12/2026 — Android + Windows juntos
+
+Lote completo de uma vez: sessões, tile e atalhos, regras por condição, calendário e faixas de potência, tarifa pela fatura, visual novo, confiabilidade reforçada, cofre de chaves para comandar pelo app Windows e bloqueio com biometria/PIN aqui e Windows Hello no PC.
+
+- Sessões de uso no Consumo: o app agrupa o histórico medido de cada tomada em sessões com duração, energia e custo estimados, potência média e máxima e cobertura — lacuna de coleta quebra a sessão sem inventar energia. Limiares ajustáveis em Ajustes.
+- Tile nas Configurações Rápidas e atalhos no ícone do app: o tile mostra a potência só com leitura fresca e nunca desliga a tomada — desligar continua pedindo confirmação dentro do app. Atalhos por tomada e "desligar em 30 min" com confirmação.
+- Caixa-preta de crash: se o app fechar por erro, na próxima abertura ele mostra um relatório sem chaves nem identificadores, com botão para copiar. Dois fechamentos seguidos ao abrir ligam o modo seguro, que mantém leitura e comando funcionando.
+- Medidor que respira: o arco pulsa de leve e muda de tom conforme a faixa real de potência, só com leitura fresca — leitura velha continua cinza e parada. Estados vazios ganharam ilustração e botão de ação, e trocar de aba ou de tomada ficou suave.
+- Saúde do app agora vigia a coleta: cobertura medida por tomada e aviso acionável se o coletor parar. E se a hora do celular estiver errada, o app avisa — relógio torto quebra a conexão com a Tuya — com atalho para corrigir.
+- Botão atualizar consertado: tocar no ↻ agora busca leitura fresca e atualiza a medição na hora, sem precisar sair e reabrir o app. Se a busca falhar, o aviso é honesto em vez de silêncio.
+- Regras por condição elétrica em Ajustes: "potência abaixo/acima de X W por Y minutos" (janela de horário opcional) pode só avisar, perguntar se desliga ou desligar automaticamente — este último só com regra explícita sua, confirmada na criação. Lacuna de coleta não dispara, e as regras ficam só neste celular (não sincronizam nem exportam, para não disparar em dois aparelhos).
+- Controles nativos da tomada em Ajustes: volta após queda de energia (relay_status), trava do botão físico (child_lock) e LED do botão — só os que a sua tomada realmente expõe nas functions dela; o que ela não expõe fica dito na tela, sem controle inventado. Comando com confirmação relendo o estado.
+- Calendário mensal e faixas de potência no Consumo: energia estimada por dia do mês (dia sem coleta aparece como "sem coleta", nunca zero disfarçado) e tempo/energia em desligada, standby, idle, uso e jogo, com limiares ajustáveis — lacuna e transição liga/desliga ficam fora da conta, com a cobertura dita na tela.
+- Tarifa pela fatura em Ajustes: total da conta ÷ kWh faturados vira o custo médio efetivo por kWh (com a CIP separável), rotulado como custo médio da fatura — nunca como tarifa da EDP. Você escolhe se usa; a base EDP fica guardada e volta ao desligar o modo, sem somar imposto e bandeira em dobro.
+- Visual: boas-vindas em tela cheia na primeira abertura sem configuração (pulável, revisível em Ajustes › Ajuda), ícone do app trocável nas cores dos temas, tema automático por horário (claro de dia, escuro à noite), widget termômetro da meta do ciclo e cartão "seu dia em energia" compartilhável do dia medido — sem coleta hoje, ele avisa em vez de compartilhar zero inventado.
+- Confiabilidade: livro de comandos por tomada (intenção → envio → confirmação, sem re-disparar comando interrompido), backup automático semanal criptografado com a sua senha e ensaio de restauração, snapshot antes de atualizar com conferência na primeira abertura da versão nova e arquivos locais com checksum (corrompido vai para quarentena, sem apagar o resto).
+- App Windows acompanhando esta atualização, na mesma versão e nas mesmas notas: painel no PC com consumo, custo, gráficos e sessões sincronizados (última leitura sempre com a idade) e ligar/desligar pelo PC com o cofre de chaves novo em Ajustes — as chaves da Tuya sobem só criptografadas com uma senha sua (mínimo de 12 caracteres) para a sua área privada, e no PC só quem entrar na sua conta Google e digitar a senha abre o cofre; desligar pede confirmação e o comando só é dado como feito após a tomada confirmar. Apagar o cofre aqui revoga o acesso futuro do PC (quem já abriu antes continua com as chaves até você trocá-las na Tuya). O app Windows atualiza de dentro dele, conferindo o SHA-256 do instalador antes de abrir. O instalador ainda depende da compilação no CI e do cliente OAuth Desktop configurado; até ele sair na mesma release, não há instalador pronto para baixar — sem promessa de data aqui, e o Android segue completo.
+- Bloqueio com biometria/PIN opcional em Ajustes: ao abrir o app, confirma com a digital, o rosto ou o PIN deste celular, igual aos apps que usam chave de acesso. No PC, o Windows Hello pode desbloquear o cofre se você marcar para lembrar neste PC. É conveniência local, não é passkey da conta Google: não muda o login, não substitui a senha do cofre (que continua sendo a recuperação) e não trava widgets, tile nem a coleta em segundo plano.
+- Casa conectada: guia novo em Ajustes para vincular a conta Smart Life ao Google Home e à Alexa (voz e rotinas) e compartilhar com a família pelo Smart Life, sem entregar senha nem chaves. Medição W/kWh nesses apps não está confirmada para tomada vinculada por conta e segue aqui; papéis só ver/controlar/administrar dentro do app, painel web e Matter ainda não foram lançados — papéis e painel dependem de regras de acesso no Firebase validadas antes de abrir, e Matter depende da tomada suportar; o motivo está dito no guia.
+
+Bugs conhecidos / limites honestos:
+
+- A energia oficial da nuvem Tuya aguarda a liberação do Statistics Service no projeto (ticket aberto com a Tuya); enquanto isso o cartão mostra o erro da Tuya e o app usa a estimativa local, sem inventar número.
+- Os horários da tarifa branca em dias úteis ainda estão a confirmar em fonte oficial (os valores já são os da ANEEL).
+- A escala da energia acumulada da tomada ainda está em validação.
+- Com restrição de bateria, a coleta em segundo plano pode atrasar (guia em Ajustes).
+- No tamanho mínimo, o nome da tomada no widget pode encurtar com reticências; aumente um pouco o widget se acontecer.
+- O resumo diário pelo canal privado antigo não é lido pelo Muse (o serviço é bloqueado do lado dele); o resumo semanal já usa o Firebase.
+- Com várias tomadas, a tarifa e os horários de alerta são da casa toda, e o resumo diário antigo cobre só a tomada selecionada.
+- Agendamentos de horário fixo rodam neste celular: ele precisa estar ligado e com internet na hora, e não sincronizam nem exportam para não disparar em dois aparelhos.
+- Se o Wi-Fi cair, a volta da tomada à rede depende dela e do roteador; o Bluetooth do app detecta a tomada por perto, mas passar a senha do Wi-Fi de novo continua sendo pelo Smart Life.
+- O tile das Configurações Rápidas precisa ser adicionado manualmente no editor do painel do Android.
+- As sessões de uso têm a resolução da coleta (cerca de 15 minutos): início e fim são estimativas rotuladas, não o segundo exato.
+- As regras por condição avaliam nas leituras da coleta (cerca de 15 minutos com o app fechado): a duração é observada nessa resolução, não no segundo exato.
+- Ao trocar a cor do ícone, alguns launchers mudam o ícone de lugar ou tiram da tela inicial; é só arrastar de volta da gaveta de apps. Papéis dentro do app e painel web aguardam as regras de acesso do Firebase validadas — por segurança, não foram abertos nesta versão.
+- O instalador Windows ainda não está pronto: depende da compilação no CI fechar e do cliente OAuth Desktop/secrets configurados. Até sair na mesma release, o comando pelo PC não está disponível para instalar; o cofre já pode ser criado aqui, mas só abre no app Windows quando ele existir.
+- Windows Hello lembrando a senha é conveniência: a senha do cofre fica no cofre de credenciais do Windows e qualquer programa rodando na mesma conta do PC pode lê-la sem prompt — o Hello só confirma presença na tela. Sem marcar lembrar, vale só a senha digitada, que é o caminho forte.
+
 ## v2.9 — 25/12/2026
 
 Um lote inteiro de uma vez: temas, meta de custo, agendamento, comparações, saúde do app e Ajustes reorganizados.
