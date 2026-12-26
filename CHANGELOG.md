@@ -1,10 +1,29 @@
-# Histórico de atualizações — TomadaSmart
+<div align="center">
+
+# 📜 Histórico de atualizações — TomadaSmart
+
+**Um histórico só, para o Android e o Windows — mesma versão, mesmas notas.**
+
+![Versão atual](https://img.shields.io/badge/vers%C3%A3o%20atual-v3.0-2ea44f)
+![Plataformas](https://img.shields.io/badge/plataformas-Android%20%7C%20Windows-1f6feb)
+
+[⬅️ Voltar ao README](README.md) · [📥 Releases](https://github.com/niscofer/tomadasmart-releases/releases)
+
+</div>
+
+---
 
 Todas as versões do app, da mais nova para a mais antiga. As versões
 anteriores à v2.4 foram entregues diretamente ao usuário e não têm
 release neste repositório; o histórico completo fica registrado aqui.
 A partir da v2.4, cada versão nova sai como release aqui no GitHub e
 pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
+A partir da v3.0, **Android e Windows lançam juntos**, na mesma
+release e com as mesmas notas.
+
+**Ir direto para:** [v3.0](#v30--26122026--android--windows-juntos) · [v2.9](#v29--25122026) · [v2.8](#v28--25122026) · [v2.7](#v27--25122026) · [v2.6](#v26--25122026) · [v2.5](#v25--24122026) · [v2.4](#v24--24122026) · [v2.3](#v23--24122026) · [v2.1 / v2.2](#v21--v22--24122026) · [v2.0](#v20--23122026) · [v1.9.1](#v191--23122026) · [v1.9](#v19--23122026) · [v1.8.1](#v181--23122026) · [v1.8](#v18--23122026) · [v1.7.3](#v173--23122026) · [v1.7.2](#v172--23122026) · [v1.7.1](#v171--23122026) · [v1.7](#v17--23122026) · [v1.6](#v16--20122026) · [v1.5](#v15--20122026) · [v1.4](#v14--20122026) · [v1.3](#v13--20122026) · [v1.2](#v12--20122026) · [v1.1](#v11--20122026) · [v1.0](#v10--20122026)
+
+---
 
 ## v3.0 — 26/12/2026 — Android + Windows juntos
 
