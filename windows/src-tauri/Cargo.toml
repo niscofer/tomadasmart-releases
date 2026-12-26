@@ -1,0 +1,46 @@
+[package]
+name = "tomadasmart-windows"
+version = "3.0.0"
+description = "TomadaSmart para Windows — painel e comando com cofre de chaves, dados sincronizados pelo app Android"
+authors = ["Nycollas"]
+edition = "2021"
+
+[lib]
+name = "tomadasmart_windows_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+sha2 = "0.10"
+aes-gcm = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+# Windows Hello (UserConsentVerifier via interop Win32): só o
+# prompt de consentimento do sistema. Versões casadas: windows
+# 0.62 usa windows-future 0.3 (IAsyncOperation mora lá).
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_System_WinRT", "Win32_Foundation"] }
+windows-future = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
