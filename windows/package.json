@@ -1,0 +1,14 @@
+{
+  "name": "tomadasmart-windows",
+  "version": "3.0.0",
+  "private": true,
+  "description": "TomadaSmart para Windows (Tauri) — painel + comando com cofre de chaves; mesma versão e notas do Android",
+  "scripts": {
+    "tauri": "tauri",
+    "test": "node tests/logic.test.js",
+    "preview": "python3 -m http.server 8765 --directory src"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
