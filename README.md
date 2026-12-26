@@ -100,11 +100,6 @@ São dois aplicativos que nascem juntos a cada lançamento:
 
 ### 🪟 Windows
 
-> ⚠️ **Instalador em compilação:** o instalador Windows da v3.0 é
-> gerado pelo GitHub Actions e anexado a esta mesma release. Se ele
-> ainda não estiver nos assets da release, aguarde a compilação
-> fechar — sem promessa de data. O Android já está completo.
-
 1. Baixe **`TomadaSmart-Windows-v3.0-setup.exe`** da **mesma
    release** (o `.msi` é alternativa; a atualização interna usa o
    NSIS, então prefira o `setup.exe`). Se quiser, confira o SHA-256
