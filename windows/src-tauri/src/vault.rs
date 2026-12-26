@@ -275,9 +275,10 @@ pub async fn vault_status(state: State<'_, AppState>) -> Result<Value, String> {
             state.vault.lock();
             hello_forget();
             Ok(json!({
-            "exists": false, "unlocked": false,
-            "message": "Nenhum cofre criado ainda. No celular: Ajustes → Cofre de chaves (app Windows)."
-        }))
+                "exists": false, "unlocked": false,
+                "message": "Nenhum cofre criado ainda. No celular: Ajustes → Cofre de chaves (app Windows)."
+            }))
+        }
         Some(doc) => {
             let fields = fs_fields(&doc);
             Ok(json!({
