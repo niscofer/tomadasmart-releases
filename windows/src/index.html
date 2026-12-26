@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="verde">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TomadaSmart para Windows</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="banner">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">⚡</div>
+    <div>
+      <h1>TomadaSmart <span id="app-version" class="ver">v3.0 · Windows</span></h1>
+      <p class="tagline">Painel dos dados sincronizados pelo seu celular. Ligar/desligar só com o cofre de chaves desbloqueado pela sua senha.</p>
+    </div>
+  </div>
+  <div class="banner-actions">
+    <span id="sync-age" class="sync-age" title="Idade da última sincronização recebida">sem sincronização ainda</span>
+    <button id="btn-refresh" class="btn ghost" type="button">↻ Atualizar</button>
+    <button id="btn-settings" class="btn ghost" type="button">Ajustes</button>
+  </div>
+</header>
+
+<div id="demo-bar" class="demo-bar" hidden>
+  <strong>Demonstração:</strong> números de exemplo, rotulados — não são a sua tomada.
+  <button id="btn-exit-demo" class="btn small" type="button">Sair da demonstração</button>
+</div>
+
+<main>
+  <section id="update-card" class="card update-card" hidden aria-live="polite">
+    <div class="update-head">
+      <div>
+        <h2 id="update-title">Atualização disponível</h2>
+        <p id="update-meta" class="muted small"></p>
+      </div>
+      <span class="pill-state on">Android + Windows</span>
+    </div>
+    <p id="update-message" role="status"></p>
+    <details id="update-notes-wrap" open>
+      <summary>Novidades desta versão</summary>
+      <pre id="update-notes" class="update-notes"></pre>
+    </details>
+    <div id="update-progress-wrap" class="update-progress-wrap" hidden>
+      <progress id="update-progress" max="100" value="0"></progress>
+      <p id="update-progress-label" class="muted small" role="status"></p>
+    </div>
+    <p class="muted small">O download vem da mesma release oficial do Android.
+    Antes de abrir, o app confere tamanho e SHA-256 do instalador. Nada é
+    baixado ou instalado sem a sua confirmação. A atualização interna usa
+    o instalador NSIS do usuário atual; se você instalou pelo MSI, prefira
+    o setup.exe nas próximas instalações para não duplicar o app.</p>
+    <div class="row">
+      <button id="btn-install-update" class="btn primary" type="button">Baixar e instalar</button>
+      <button id="btn-open-release" class="btn" type="button">Ver página da release</button>
+      <button id="btn-dismiss-update" class="btn" type="button">Agora não</button>
+    </div>
+  </section>
+
+  <!-- Login / estado vazio -->
+  <section id="view-login" class="card login-card">
+    <h2>Entrar com a sua conta Google</h2>
+    <p>Use a <strong>mesma conta</strong> do app Android. O login abre no
+    navegador do Windows (nunca dentro do app), e o painel lê só os dados
+    que o celular já sincronizou para a sua conta — sem chave da Tuya em claro neste PC; comandar só com o cofre desbloqueado pela sua senha.</p>
+    <p id="login-config-warn" class="warn" hidden></p>
+    <div class="row">
+      <button id="btn-login" class="btn primary" type="button">Entrar com o Google</button>
+      <button id="btn-demo" class="btn" type="button">Ver demonstração (dados de exemplo)</button>
+    </div>
+    <p id="login-status" class="muted" role="status"></p>
+    <p class="muted small">Ainda não sincronizou? No Android: Ajustes → Conta Google →
+    entrar e sincronizar. A potência mostrada aqui é a da última
+    sincronização, sempre com a idade visível — não é tempo real.</p>
+  </section>
+
+  <!-- Painel -->
+  <section id="view-panel" hidden>
+    <nav id="device-pills" class="pills" aria-label="Tomadas sincronizadas"></nav>
+    <p id="panel-status" class="muted" role="status"></p>
+
+    <section id="vault-card" class="card">
+      <h3>🔐 Cofre de chaves — ligar/desligar pelo PC</h3>
+      <p class="muted small">As chaves da Tuya chegam do celular só criptografadas com a sua senha do cofre.
+      Sem entrar na sua conta Google ninguém baixa o cofre; sem a senha, ninguém abre.
+      A senha e as chaves descriptografadas vivem só na memória deste app e somem ao bloquear,
+      sair da conta ou fechar. Bloqueio automático após 30 min desbloqueado e ao ocultar a janela (opção abaixo).</p>
+      <p id="vault-status" class="muted" role="status">Verificando cofre…</p>
+      <div class="row">
+        <input id="vault-password" type="password" autocomplete="off"
+               placeholder="Senha do cofre (criada no celular)" aria-label="Senha do cofre">
+        <button id="btn-vault-unlock" class="btn primary" type="button">Desbloquear</button>
+        <button id="btn-vault-hello" class="btn" type="button" hidden>🔑 Desbloquear com Windows Hello</button>
+        <button id="btn-vault-lock" class="btn" type="button" hidden>Bloquear agora</button>
+      </div>
+      <label class="check"><input type="checkbox" id="opt-vault-hello-remember">
+        Lembrar neste PC e desbloquear com Windows Hello (digital, rosto ou PIN)</label>
+      <p class="muted small">Conveniência, não passkey: ao marcar, a senha do cofre fica guardada no
+      cofre de credenciais do Windows e o Hello só confirma que é você na tela. Qualquer programa
+      rodando na sua conta do Windows poderia ler essa credencial — a senha digitada continua sendo
+      o caminho mais forte. <button id="btn-vault-hello-disable" class="linklike" type="button" hidden>Esquecer neste PC</button></p>
+      <label class="check"><input type="checkbox" id="opt-vault-lock-hide">
+        Bloquear o cofre ao minimizar/ocultar a janela</label>
+    </section>
+
+    <div class="grid">
+      <article class="card hero">
+        <div class="hero-head">
+          <h2 id="hero-name">Tomada</h2>
+          <span id="hero-state" class="pill-state">—</span>
+        </div>
+        <div class="meter-wrap">
+          <svg class="meter" viewBox="0 0 200 120" role="img" aria-label="Medidor da última potência sincronizada">
+            <path class="arc-bg" d="M20 105 A85 85 0 0 1 180 105" fill="none" stroke-width="14" stroke-linecap="round"/>
+            <path id="arc" class="arc" d="M20 105 A85 85 0 0 1 180 105" fill="none" stroke-width="14" stroke-linecap="round"/>
+          </svg>
+          <div class="meter-center">
+            <div id="hero-power" class="hero-power">sem leitura</div>
+            <div id="hero-power-label" class="muted small">última potência sincronizada</div>
+            <div id="hero-age" class="age">idade desconhecida</div>
+          </div>
+        </div>
+        <div class="row center">
+          <button id="btn-plug-on" class="btn primary" type="button" disabled>Ligar</button>
+          <button id="btn-plug-off" class="btn danger" type="button" disabled>Desligar</button>
+        </div>
+        <p id="plug-status" class="muted small center" role="status">Comando bloqueado: desbloqueie o cofre de chaves abaixo.</p>
+      </article>
+
+      <article class="card">
+        <h3>Hoje <span class="muted small">(até a última sincronização)</span></h3>
+        <div class="metrics">
+          <div class="metric"><span class="metric-label">Consumo estimado</span><span id="today-kwh" class="metric-value">sem coleta</span></div>
+          <div class="metric"><span class="metric-label">Custo estimado</span><span id="today-cost" class="metric-value">—</span></div>
+          <div class="metric"><span class="metric-label">Tempo observado</span><span id="today-observed" class="metric-value">—</span></div>
+          <div class="metric"><span class="metric-label">Leituras</span><span id="today-samples" class="metric-value">—</span></div>
+        </div>
+        <p id="today-note" class="muted small"></p>
+      </article>
+
+      <article class="card">
+        <h3>Ciclo atual <span id="cycle-range" class="muted small"></span></h3>
+        <div class="metrics">
+          <div class="metric"><span class="metric-label">Consumo no ciclo</span><span id="cycle-kwh" class="metric-value">sem coleta</span></div>
+          <div class="metric"><span class="metric-label">Custo no ciclo</span><span id="cycle-cost" class="metric-value">—</span></div>
+          <div class="metric"><span class="metric-label">Dias com coleta</span><span id="cycle-days" class="metric-value">—</span></div>
+          <div class="metric"><span class="metric-label">Meta do ciclo</span><span id="cycle-goal" class="metric-value">—</span></div>
+        </div>
+        <div id="goal-bar-wrap" class="goal-bar-wrap" hidden>
+          <div class="goal-bar"><div id="goal-bar-fill"></div></div>
+          <p id="goal-note" class="muted small"></p>
+        </div>
+        <p class="muted small">Dia sem coleta não entra como zero — só dias sincronizados somam.</p>
+      </article>
+
+      <article class="card wide">
+        <h3>Potência sincronizada <span class="muted small">(leituras de hoje e ontem; lacuna = sem coleta)</span></h3>
+        <canvas id="chart-power" height="180" aria-label="Gráfico de potência"></canvas>
+        <p id="chart-power-empty" class="muted" hidden>Sem leituras sincronizadas de hoje/ontem para desenhar.</p>
+      </article>
+
+      <article class="card wide">
+        <h3>Consumo por dia <span class="muted small">(últimos 14 dias com resumo sincronizado)</span></h3>
+        <canvas id="chart-days" height="180" aria-label="Gráfico de consumo por dia"></canvas>
+        <p id="chart-days-empty" class="muted" hidden>Sem resumos diários sincronizados ainda.</p>
+      </article>
+
+      <article class="card wide">
+        <h3>Sessões de uso recentes <span class="muted small">(estimativa pelas leituras sincronizadas)</span></h3>
+        <ul id="sessions" class="sessions"></ul>
+        <p id="sessions-empty" class="muted" hidden>Sem sessões detectadas nas leituras sincronizadas de hoje/ontem.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- Ajustes -->
+  <section id="view-settings" class="card" hidden>
+    <h2>Ajustes deste PC</h2>
+    <h3>Tema (os mesmos 6 do Android)</h3>
+    <div id="theme-grid" class="theme-grid"></div>
+    <label class="check"><input type="checkbox" id="opt-auto-theme">
+      Automático claro/escuro do Windows (Luz do Dia de dia, Floresta Elétrica à noite)</label>
+
+    <h3>Windows</h3>
+    <label class="check"><input type="checkbox" id="opt-autostart">
+      Iniciar com o Windows (minimizado na bandeja)</label>
+    <label class="check"><input type="checkbox" id="opt-tray">
+      Fechar a janela mantém o app na bandeja do sistema</label>
+    <p class="muted small">Com a janela oculta ou minimizada, o painel não busca
+    dados novos (sem polling escondido). Ao voltar, ele atualiza sozinho.</p>
+
+    <h3>Conta</h3>
+    <p id="account-info" class="muted">Não conectado.</p>
+    <div class="row">
+      <button id="btn-logout" class="btn danger" type="button">Sair desta conta neste PC</button>
+      <button id="btn-check-update" class="btn" type="button">Procurar atualização</button>
+    </div>
+    <p id="update-status" class="muted" role="status"></p>
+    <p class="muted small">Atualização direto neste app: ele procura na
+    mesma release oficial do Android, mostra as novidades e, com a sua
+    confirmação, baixa o instalador Windows conferindo tamanho e SHA-256
+    antes de abrir. O instalador não tem assinatura Authenticode (app
+    pessoal) — o SmartScreen pode avisar na primeira vez: “Mais
+    informações” → “Executar assim mesmo”, só para o instalador conferido
+    por este app ou baixado da página oficial do projeto.</p>
+    <button id="btn-close-settings" class="btn primary" type="button">Voltar ao painel</button>
+  </section>
+</main>
+
+<footer class="muted small">
+  <span id="footer-version">TomadaSmart v3.0 para Windows</span> · energia e custo são
+  estimativas pelas leituras do celular, sempre com a idade do dado visível.
+</footer>
+
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
