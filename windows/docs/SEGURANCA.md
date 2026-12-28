@@ -118,3 +118,45 @@ processo rodando na mesma conta do Windows pode ler a credencial
 guardada sem prompt — a fronteira cai para a conta/sessão do
 Windows. A senha digitada continua sendo o caminho forte e a
 recuperação; "Esquecer neste PC" apaga a credencial guardada.
+
+## Linux (v3.1, revisão do Sherlock 🔍)
+
+Mesmo desenho do Windows, com as fronteiras do sistema trocadas:
+
+- **Sessão só no Secret Service** (crate `keyring`, feature
+  `sync-secret-service`): GNOME Keyring ou KWallet via D-Bus.
+  **Sem fallback para arquivo**: sem um provedor Secret Service ativo
+  (ou com a coleção bloqueada), o login nem abre o navegador e a tela
+  diz o motivo — refresh token nunca vai para disco em claro.
+  Qualquer processo na mesma sessão D-Bus do usuário pode pedir o
+  item ao Secret Service (a coleção desbloqueada é a fronteira,
+  igual ao Credential Manager no Windows).
+- **Windows Hello não existe no Linux**: a opção some da tela, o
+  Rust recusa guardar/ler senha do cofre fora do Windows e apaga
+  qualquer resíduo. No Linux o cofre abre só com a senha digitada.
+- **Login Google igual**: navegador do sistema (xdg-open), PKCE S256
+  + `state`, redirect loopback 127.0.0.1 em porta aleatória; só a
+  requisição em `/callback` com o `state` exato decide o login.
+- **Updater só oferece o pacote da própria plataforma**: no Linux,
+  `TomadaSmart-Linux-vX.Y.AppImage` + `SHA256SUMS-linux.txt` da mesma
+  release oficial, com nome/URL/tamanho/digest conferidos e SHA-256
+  relido do disco — instalador Windows nunca é baixado nem aberto
+  aqui. Rodando como AppImage, a cópia final é escrita sem seguir
+  symlink, sincronizada e re-conferida por SHA-256 no destino antes
+  do rename sobre o arquivo atual. Instalado via `.deb`, o app salva
+  o AppImage conferido em `~/Downloads` e avisa; atualizar o `.deb`
+  é pela página da release (o app não roda `sudo`/dpkg).
+- **Memória do cofre**: senha e chaves só em memória, auto-lock de
+  30 min garantido por thread no Rust (não depende do timer da UI),
+  e **core dump desligado** (`RLIMIT_CORE=0` + `PR_SET_DUMPABLE=0`)
+  para um crash não gravar a memória desbloqueada em disco. Swap sem
+  criptografia e malware na mesma conta continuam fora do desenho.
+- Pasta de dados e livro de comandos com permissão só do dono
+  (0700/0600); pasta temporária do update idem.
+- Antes de publicar o AppImage/.deb, rodar
+  `python3 scripts/leak-scan.py --artifact <arquivo>`: o
+  client_id/secret do OAuth Desktop e a apiKey pública vão embutidos
+  por desenho (avisados, não é falha); token do GitHub, chave
+  privada ou webhook em claro no artefato barram a publicação
+  (AppImage/.deb são comprimidos: é rede de segurança, não prova —
+  a garantia é a varredura do fonte + secrets só do OAuth na CI).
