@@ -2,10 +2,10 @@
 
 # 📜 Histórico de atualizações — TomadaSmart
 
-**Um histórico só, para o Android e o Windows — mesma versão, mesmas notas.**
+**Um histórico só, para o Android, o Windows e o Linux — mesma versão, mesmas notas.**
 
-![Versão atual](https://img.shields.io/badge/vers%C3%A3o%20atual-v3.0-2ea44f)
-![Plataformas](https://img.shields.io/badge/plataformas-Android%20%7C%20Windows-1f6feb)
+![Versão atual](https://img.shields.io/badge/vers%C3%A3o%20atual-v3.1-2ea44f)
+![Plataformas](https://img.shields.io/badge/plataformas-Android%20%7C%20Windows%20%7C%20Linux-1f6feb)
 
 [⬅️ Voltar ao README](README.md) · [📥 Releases](https://github.com/niscofer/tomadasmart-releases/releases)
 
@@ -19,11 +19,34 @@ release neste repositório; o histórico completo fica registrado aqui.
 A partir da v2.4, cada versão nova sai como release aqui no GitHub e
 pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
 A partir da v3.0, **Android e Windows lançam juntos**, na mesma
-release e com as mesmas notas.
+release e com as mesmas notas; a partir da v3.1, o **Linux** entra junto.
 
-**Ir direto para:** [v3.0](#v30--26122026--android--windows-juntos) · [v2.9](#v29--25122026) · [v2.8](#v28--25122026) · [v2.7](#v27--25122026) · [v2.6](#v26--25122026) · [v2.5](#v25--24122026) · [v2.4](#v24--24122026) · [v2.3](#v23--24122026) · [v2.1 / v2.2](#v21--v22--24122026) · [v2.0](#v20--23122026) · [v1.9.1](#v191--23122026) · [v1.9](#v19--23122026) · [v1.8.1](#v181--23122026) · [v1.8](#v18--23122026) · [v1.7.3](#v173--23122026) · [v1.7.2](#v172--23122026) · [v1.7.1](#v171--23122026) · [v1.7](#v17--23122026) · [v1.6](#v16--20122026) · [v1.5](#v15--20122026) · [v1.4](#v14--20122026) · [v1.3](#v13--20122026) · [v1.2](#v12--20122026) · [v1.1](#v11--20122026) · [v1.0](#v10--20122026)
+**Ir direto para:** [v3.1](#v31--28122026--android--windows--linux-juntos) · [v3.0](#v30--26122026--android--windows-juntos) · [v2.9](#v29--25122026) · [v2.8](#v28--25122026) · [v2.7](#v27--25122026) · [v2.6](#v26--25122026) · [v2.5](#v25--24122026) · [v2.4](#v24--24122026) · [v2.3](#v23--24122026) · [v2.1 / v2.2](#v21--v22--24122026) · [v2.0](#v20--23122026) · [v1.9.1](#v191--23122026) · [v1.9](#v19--23122026) · [v1.8.1](#v181--23122026) · [v1.8](#v18--23122026) · [v1.7.3](#v173--23122026) · [v1.7.2](#v172--23122026) · [v1.7.1](#v171--23122026) · [v1.7](#v17--23122026) · [v1.6](#v16--20122026) · [v1.5](#v15--20122026) · [v1.4](#v14--20122026) · [v1.3](#v13--20122026) · [v1.2](#v12--20122026) · [v1.1](#v11--20122026) · [v1.0](#v10--20122026)
 
 ---
+
+## v3.1 — 28/12/2026 — Android + Windows + Linux juntos
+
+- **Timer na nuvem Tuya** no cartão de agendamento: criar, listar, pausar, ativar e excluir timer que fica na nuvem para ligar/desligar todos os dias ou em data única. Celular desligado não impede o disparo se a tomada estiver online na hora; se o serviço não estiver assinado no projeto, o app mostra o erro real. Dias da semana específicos ainda não entram porque a ordem nas docs da Tuya diverge — sem chute.
+- **Alertas de falha elétrica**: quando a tomada reporta o DP `fault` (sobrecorrente, sobretensão, sobrepotência e abaixo do esperado), o app registra no centro de mensagens e avisa uma vez por episódio; quando normaliza, avisa também. Sem DP `fault` na leitura, é sem coleta — nunca "sem falha" inventado.
+- **Centro de mensagens e não perturbe** em Ajustes › Alertas: caixa de entrada com não lidas, marcar como lidas e limpar. Dentro do não perturbe, mensagem deste centro fica só na caixa (alertas antigos seguem as regras deles); falha crítica só fura se você deixar ligado.
+- **Contador de chamadas/cota Tuya** na Saúde do app e em Ajustes › Diagnóstico: chamadas contadas neste celular no mês, limite configurável (padrão 26.000 do trial pesquisado), percentual e projeção rotulada pelo ritmo. Não é fatura oficial e não inclui Smart Life, outro celular ou PC.
+- **Webhooks Discord/Telegram opt-in** em Ajustes › Alertas, desligados por padrão: URL/token são credenciais cifradas só neste celular, mascaradas na tela, fora de sincronização e exportação, com mensagem de teste e respeito ao não perturbe.
+- **Away/saiu de casa opt-in**: compara o Wi-Fi atual deste celular com o Wi-Fi de casa configurado e só avisa se o consumo continuar acima do limiar pelo tempo escolhido. Sem permissão/localização/Wi-Fi legível, o estado é sem leitura. Nunca desliga por inferência.
+- **Sugestão proativa explicável**: com base medida suficiente de standby nos últimos 7 dias, o app pode sugerir revisar standby mostrando horas, kWh e custo estimado da base. Sem base, silêncio. Dá para ignorar sugestões por 30 dias; nada é desligado sem você aprovar.
+- **Correções**: emojis das faixas de potência no Samsung, números dos cartões Windows sem sobrepor em janela menor, PC sincronizando junto com o celular (app aberto em segundos; segundo plano na coleta de cerca de 15 min), cor dos widgets ao voltar ao verde clássico e widgets de tomadas diferentes atualizando todos.
+- **Windows e Linux na mesma versão e notas**: o painel mostra mensagens recentes, não perturbe, cota contada no celular, Away configurado, webhooks ligados/desligados e timers na nuvem do snapshot seguro — sem SSID, URL, token, chat, Device ID ou chaves. Configurar continua no celular. No Linux, a sessão fica no Secret Service do sistema (GNOME Keyring/KWallet) e o cofre abre só com a senha; sem cofre do sistema, o login não guarda sessão em arquivo.
+
+Bugs conhecidos / limites honestos:
+
+- A energia oficial da nuvem Tuya aguarda a liberação do Statistics Service no projeto (ticket aberto com a Tuya); enquanto isso o cartão mostra o erro da Tuya e o app usa a estimativa local, sem inventar número.
+- Os horários da tarifa branca em dias úteis ainda estão a confirmar em fonte oficial (os valores já são os da ANEEL).
+- A escala da energia acumulada da tomada ainda está em validação.
+- Com restrição de bateria, a coleta em segundo plano pode atrasar (guia em Ajustes).
+- Agendamentos locais de horário fixo rodam neste celular e não sincronizam/exportam. Timer na nuvem depende do serviço Tuya assinado, da tomada online na hora e ainda precisa validar no aparelho real se aparece no Smart Life; dias da semana específicos ficaram fora até confirmar a ordem do `loops`.
+- Away depende de permissão de localização, localização ligada e Wi-Fi legível; sem leitura, ele não afirma que você saiu.
+- Se o Wi-Fi cair, a volta da tomada à rede depende dela e do roteador; passar a senha do Wi-Fi de novo continua sendo pelo Smart Life.
+- Timer na nuvem, falha elétrica real, Away, webhooks, widgets no launcher Samsung, Material You dinâmico e duas tomadas reais seguem validação no aparelho/conta real; login/cofre no Linux seguem validação num desktop Linux real.
 
 ## v3.0 — 26/12/2026 — Android + Windows juntos
 
