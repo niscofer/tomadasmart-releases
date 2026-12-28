@@ -1,9 +1,10 @@
-# TomadaSmart para Windows — v3.0 (Tauri)
+# TomadaSmart desktop — Windows + Linux v3.1 (28/12/2026, Tauri)
 
-Companheiro de PC do app Android TomadaSmart, lançado **junto** com ele:
-mesma versão (v3.0), mesmas notas, mesma release no GitHub
+Companheiro de computador do app Android TomadaSmart, lançado **junto**
+com ele: mesma versão (v3.1), mesmas notas, mesma release no GitHub
 (`niscofer/tomadasmart-releases`), respeitando os parâmetros de cada
-plataforma.
+plataforma (Windows: NSIS/MSI; Linux: AppImage/.deb — ver
+[docs/LINUX.md](docs/LINUX.md)).
 
 ## O que ele faz — e o que ele não faz
 
@@ -20,23 +21,32 @@ plataforma.
   app, bloqueiam sozinhas em 30 min e somem ao bloquear/sair/fechar.
   Sem conta e sem senha, ninguém comanda. Desligar pede confirmação
   e o comando só é dado como feito após a tomada confirmar.
+- **Mensagens/cota/automações (v3.1)**: mostra snapshot seguro do celular com mensagens recentes, não perturbe, cota Tuya contada no celular, Away configurado, webhooks ligados/desligados e timers na nuvem — sem SSID, URL, token, chat, Device ID ou chaves. Configurar continua no celular.
 - **Não é tempo real.** A potência é a da última sincronização do celular
   (cinza e rotulada quando velha). Dia sem coleta aparece como
   "sem coleta", nunca como zero.
 - Login Google no **navegador do sistema** (OAuth + PKCE, redirect
-  loopback), sessão no **Windows Credential Manager**, tokens nunca no
-  frontend. Detalhes em [docs/SEGURANCA.md](docs/SEGURANCA.md).
+  loopback), sessão no cofre do sistema (**Windows Credential
+  Manager**; no Linux, **Secret Service** — GNOME Keyring/KWallet),
+  tokens nunca no frontend. Windows Hello é só Windows; no Linux o
+  cofre abre só com a senha. Detalhes em
+  [docs/SEGURANCA.md](docs/SEGURANCA.md) e [docs/LINUX.md](docs/LINUX.md).
 - Os **mesmos 6 temas do Android** (Floresta Elétrica, Luz do Dia, Céu da
   Manhã, Oceano Profundo, Violeta Neon, Terra Quente) + automático
-  claro/escuro do Windows. Frontend HTML/CSS/JS puro, sem framework.
-- Bandeja do sistema e iniciar com o Windows **opcionais**. Sem polling
+  claro/escuro do sistema. Frontend HTML/CSS/JS puro, sem framework.
+- Bandeja do sistema e iniciar com o sistema **opcionais** (no Linux a
+  bandeja depende de indicador no ambiente; sem ele, abre sem ícone). Sem polling
   com a janela oculta/minimizada: atualiza ao voltar o foco e a cada
-  5 min com a janela visível.
+  30 s com a janela visível.
 
 ## Instalar (usuário)
 
-1. Na release da versão, baixe `TomadaSmart-Windows-v3.0-setup.exe`
-   (o `.msi` é alternativa; a atualização interna usa o NSIS, então prefira o setup.exe).
+1. Na release da versão, baixe o pacote do seu sistema:
+   Windows `TomadaSmart-Windows-v3.1-setup.exe` (o `.msi` é alternativa;
+   a atualização interna usa o NSIS, então prefira o setup.exe) ou
+   Linux `TomadaSmart-Linux-v3.1.AppImage` (portátil; é o que o update
+   interno usa) / `TomadaSmart-Linux-v3.1-amd64.deb`. Linux: ver
+   [docs/LINUX.md](docs/LINUX.md).
 2. O instalador **não é assinado** — é um app pessoal, decisão do dono.
    O Windows SmartScreen pode avisar: **Mais informações → Executar
    assim mesmo**, só se você baixou da página oficial do projeto.
@@ -46,8 +56,9 @@ plataforma.
 
 Atualização **direto neste app**: ao abrir e em Ajustes → Procurar
 atualização, ele consulta a mesma release oficial do Android, mostra as
-novidades e, com a sua confirmação, baixa o instalador Windows,
-confere tamanho e SHA-256 publicados e só então abre o instalador
+novidades e, com a sua confirmação, baixa o pacote **da sua plataforma**
+(Windows: setup.exe; Linux: AppImage — nunca o instalador do outro
+sistema), confere tamanho e SHA-256 publicados e só então instala
 (o app fecha para a instalação continuar). Só versão maior é oferecida.
 O SHA-256 prova integridade do arquivo; ele não substitui assinatura
 Authenticode nem a assinatura minisign do updater oficial do Tauri —
@@ -75,12 +86,12 @@ npm test          # testes da lógica pura
 python3 scripts/leak-scan.py   # Sherlock: nenhum segredo no fonte
 ```
 
-Compilar o instalador de verdade exige **Windows** (MSVC + WebView2 +
-NSIS/WiX): neste Linux não há cross-compile suportado do Tauri para
-Windows. O caminho oficial é o GitHub Actions (`windows-latest`, grátis
-em repo público) — workflow pronto em
-`.github/workflows/windows-release.yml`, para a raiz do repo de releases
-com o fonte em `windows/`. Processo completo em
+Compilar o instalador Windows exige **Windows** (MSVC + WebView2 +
+NSIS/WiX); o Linux compila nativamente (webkit2gtk, ver
+[docs/LINUX.md](docs/LINUX.md)). O caminho oficial dos dois é o GitHub
+Actions (`windows-latest` + `ubuntu-24.04`, grátis em repo público) —
+workflow pronto em `.github/workflows/windows-release.yml`, para a
+raiz do repo de releases com o fonte em `windows/`. Processo completo em
 [docs/PROCESSO-LANCAMENTO-COMBINADO.md](docs/PROCESSO-LANCAMENTO-COMBINADO.md).
 
 ## Estrutura
