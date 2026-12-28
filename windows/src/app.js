@@ -1,5 +1,5 @@
-// TomadaSmart Windows v3.0 — frontend puro (HTML/CSS/JS, sem framework).
-// Sherlock: nenhum token passa por aqui. Login, cofre do Windows e leitura
+// TomadaSmart desktop (Windows + Linux) v3.1 — frontend puro.
+// Sherlock: nenhum token passa por aqui. Login, cofre do sistema e leitura
 // do Firestore vivem no Rust; este arquivo só recebe dados já filtrados
 // (sem código de sincronização, sem chaves da Tuya) e desenha o painel.
 "use strict";
@@ -19,6 +19,7 @@ var state = {
   demo: false, data: null, deviceIndex: 0, timer: null,
   vaultUnlocked: false, vaultDevices: [], plugBusy: false,
   update: null, updateArmed: false, updateBusy: false,
+  platform: "", keyringLabel: "",
   theme: localStorage.getItem("ts-theme") || "",
   autoTheme: localStorage.getItem("ts-auto-theme") === "1",
 };
@@ -27,9 +28,62 @@ function invoke(cmd, args) {
   if (window.__TAURI__ && window.__TAURI__.core) {
     return window.__TAURI__.core.invoke(cmd, args || {});
   }
-  return Promise.reject(new Error("fora do app Windows (prévia no navegador)"));
+  return Promise.reject(new Error("fora do app desktop (prévia no navegador)"));
 }
 function inTauri() { return !!(window.__TAURI__ && window.__TAURI__.core); }
+
+/* Plataforma vem do Rust (auth_status/check_update): a UI nunca chuta.
+   Sem ela (prévia no navegador), os textos ficam neutros e a opção
+   Windows Hello fica escondida — Hello só existe no Windows; no Linux
+   a sessão fica no Secret Service e o cofre abre só com a senha. */
+function platformLabel() { return state.platform || "Computador"; }
+function applyPlatform(platform, keyringLabel) {
+  if (platform) state.platform = platform;
+  if (keyringLabel) state.keyringLabel = keyringLabel;
+  var p = platformLabel(), isWin = p === "Windows", isLinux = p === "Linux";
+  document.title = "TomadaSmart para " + p;
+  if (platform) {
+    var v = $("app-version").textContent;
+    if (v.indexOf("·") < 0) $("app-version").textContent = v + " · " + p;
+    var f = $("footer-version").textContent;
+    if (f.indexOf(" para ") < 0) $("footer-version").textContent = f + " para " + p;
+  }
+  $("settings-system-title").textContent = p;
+  $("autostart-label").textContent =
+    "Iniciar com o " + (isWin || isLinux ? p : "sistema") + " (minimizado na bandeja)";
+  $("hello-remember-row").hidden = !isWin;
+  $("hello-note").hidden = !isWin;
+  if (!isWin) $("opt-vault-hello-remember").checked = false;
+  $("update-note").textContent =
+    "O download vem da mesma release oficial do Android. Antes de " +
+    "instalar, o app confere tamanho e SHA-256 do pacote " + p + ". " +
+    "Nada é baixado ou instalado sem a sua confirmação. " +
+    (isWin
+      ? "A atualização interna usa o instalador NSIS do usuário atual; " +
+        "se você instalou pelo MSI, prefira o setup.exe nas próximas " +
+        "instalações para não duplicar o app."
+      : isLinux
+        ? "Rodando como AppImage, o app troca o arquivo atual pelo novo " +
+          "conferido; instalado via .deb, ele salva o AppImage conferido " +
+          "em ~/Downloads e avisa — o .deb novo se instala pela página " +
+          "da release. Nunca é oferecido instalador Windows aqui."
+        : "");
+  $("update-settings-note").textContent =
+    "Atualização direto neste app: ele procura na mesma release oficial " +
+    "do Android, mostra as novidades e, com a sua confirmação, baixa o " +
+    "pacote " + p + " conferindo tamanho e SHA-256 antes de instalar. " +
+    (isWin
+      ? "O instalador não tem assinatura Authenticode (app pessoal) — o " +
+        "SmartScreen pode avisar na primeira vez: “Mais informações” → " +
+        "“Executar assim mesmo”, só para o instalador conferido por este " +
+        "app ou baixado da página oficial do projeto."
+      : isLinux
+        ? "A sessão do Google fica no Secret Service do Linux (GNOME " +
+          "Keyring/KWallet); sem um deles ativo, o login não guarda a " +
+          "sessão e o app diz isso na tela. Windows Hello não existe no " +
+          "Linux: o cofre de chaves abre só com a senha."
+        : "");
+}
 
 /* ---------- temas ---------- */
 function applyTheme(id) {
@@ -87,7 +141,16 @@ function demoData() {
       sessionActiveW: 15, sessionIdleEndMin: 30, sessionMinMin: 10 },
     devices: [{ name: "Tomada Smart PC (exemplo)", icon: "🖥️", summaries: summaries, samples: samples },
               { name: "Tomada da TV (exemplo)", icon: "📺", summaries: summaries.slice(4),
-                samples: samples.map(function (s) { return { t: s.t, w: Math.round(s.w * 0.4), on: s.on }; }) }] };
+                samples: samples.map(function (s) { return { t: s.t, w: Math.round(s.w * 0.4), on: s.on }; }) }],
+    batch: { updatedAtMs: now - 12 * 60000, unread: 1,
+      dnd: { enabled: true, start: "22:00", end: "07:00", activeNow: false, criticalBypass: true },
+      quota: { month: L.dayKey(new Date(now)).slice(0, 7), used: 1234, limit: 26000,
+        percent: 4.7, projected: 5200, status: "dentro do limite configurado" },
+      away: { enabled: false, thresholdW: 60, sustainedMin: 30 },
+      webhooks: { discordEnabled: false, telegramEnabled: false },
+      messages: [{ type: "info", title: "Exemplo de mensagem", body: "Demonstração: nenhum dado real.",
+        deviceName: "Tomada Smart PC (exemplo)", timeMs: now - 30 * 60000, read: false, critical: false }],
+      cloudTimers: [] } };
 }
 
 /* ---------- painel ---------- */
@@ -131,7 +194,45 @@ function render() {
   $("panel-status").textContent = state.demo
     ? "Demonstração com dados de exemplo." : "";
   renderDevice(dev, data.settings || {});
+  renderBatch(data.batch || null);
   if (typeof renderVault === "function") renderVault();
+}
+function renderBatch(batch) {
+  var linesEl = $("batch-lines");
+  var messagesEl = $("batch-messages");
+  if (!linesEl || !messagesEl) return;
+  linesEl.innerHTML = "";
+  L.batchLines(batch).forEach(function (line) {
+    var li = document.createElement("li");
+    li.textContent = line;
+    linesEl.appendChild(li);
+  });
+  messagesEl.innerHTML = "";
+  var messages = batch && Array.isArray(batch.messages) ? batch.messages : [];
+  messages.slice(-8).reverse().forEach(function (m) {
+    var li = document.createElement("li");
+    var left = document.createElement("span");
+    left.textContent = (m.read ? "" : "● ") + (m.title || "Mensagem") +
+      (m.body ? " — " + m.body : "") +
+      (m.deviceName ? " · " + m.deviceName : "");
+    var right = document.createElement("strong");
+    right.textContent = isFinite(m.timeMs)
+      ? new Date(m.timeMs).toLocaleString("pt-BR") : "sem horário";
+    li.appendChild(left); li.appendChild(right); messagesEl.appendChild(li);
+  });
+}
+/* Valor em blocos indivisíveis com unidade menor (Da Vinci):
+   "15 h" e "24 min" nunca quebram no meio nem sobrepõem vizinho. */
+function setChunks(el, chunks) {
+  el.textContent = "";
+  chunks.forEach(function (c, i) {
+    if (i) el.appendChild(document.createTextNode(" "));
+    var span = document.createElement("span"); span.className = "chunk";
+    span.appendChild(document.createTextNode(c[0]));
+    if (c[1]) { var u = document.createElement("span");
+      u.className = "unit"; u.textContent = c[1]; span.appendChild(u); }
+    el.appendChild(span);
+  });
 }
 function renderDevice(dev, settings) {
   var now = Date.now();
@@ -166,8 +267,11 @@ function renderDevice(dev, settings) {
   var today = (dev.summaries || []).find(function (s) { return s.dia === todayKey; });
   $("today-kwh").textContent = today ? L.fmtKwh(today.kwh_estimado) : "sem coleta";
   $("today-cost").textContent = today ? L.fmtBrl(today.custo_estimado_brl) : "—";
-  $("today-observed").textContent = today && isFinite(today.tempo_observado_min)
-    ? Math.floor(today.tempo_observado_min / 60) + " h " + (today.tempo_observado_min % 60) + " min" : "—";
+  if (today && isFinite(today.tempo_observado_min)) {
+    setChunks($("today-observed"), [
+      [String(Math.floor(today.tempo_observado_min / 60)), "h"],
+      [String(today.tempo_observado_min % 60), "min"]]);
+  } else $("today-observed").textContent = "—";
   $("today-samples").textContent = today && isFinite(today.leituras) ? String(today.leituras) : "—";
   $("today-note").textContent = today
     ? "Resumo parcial do celular" + (today.updatedAtMs ? ", atualizado " + L.ageLabel(today.updatedAtMs, now) : "") +
@@ -202,7 +306,7 @@ function renderDevice(dev, settings) {
     var left = document.createElement("span");
     left.textContent = new Date(s.startMs).toLocaleString("pt-BR") + " → " +
       (s.ongoing ? "em andamento na última leitura" : new Date(s.endMs).toLocaleTimeString("pt-BR")) +
-      " · " + Math.floor(mins / 60) + " h " + (mins % 60) + " min";
+      " · " + Math.floor(mins / 60) + "\u00a0h " + (mins % 60) + "\u00a0min";
     var right = document.createElement("strong");
     right.textContent = L.fmtKwh(s.kwh) + " · pico " + L.fmtW(s.maxW);
     li.appendChild(left); li.appendChild(right); ul.appendChild(li);
@@ -281,24 +385,64 @@ function drawDays(dev) {
 
 /* ---------- dados / login ---------- */
 function setBusy(busy) { $("btn-refresh").disabled = busy; $("btn-login").disabled = busy; }
-function refresh() {
+function recentDayKeys() {
+  // Só hoje no polling (Sherlock: ontem em todo ciclo estoura a
+  // cota com várias tomadas; ontem vem na leitura completa).
+  return [L.dayKey(new Date())];
+}
+/* Leitura leve (hoje/ontem) mescla sobre a completa: ciclo e
+   gráfico de 14 dias continuam com o que já estava carregado. */
+function mergePartial(oldData, part) {
+  if (!oldData || !part.partial) return part;
+  var byHash = {};
+  (oldData.devices || []).forEach(function (d) { byHash[d.hash || ""] = d; });
+  part.devices = (part.devices || []).map(function (d) {
+    var old = byHash[d.hash || ""];
+    if (!old) return d;
+    var days = {};
+    (d.summaries || []).forEach(function (x) { days[x.dia] = true; });
+    d.summaries = (old.summaries || []).filter(function (x) { return !days[x.dia]; })
+      .concat(d.summaries || [])
+      .sort(function (a, b) { return a.dia < b.dia ? -1 : 1; });
+    var cutoff = Date.now() - 2 * 86400000;
+    var seen = {};
+    d.samples = (old.samples || []).filter(function (x) { return x.t < cutoff; })
+      .concat(d.samples || [])
+      .filter(function (x) { if (seen[x.t]) return false; seen[x.t] = true; return true; })
+      .sort(function (a, b) { return a.t - b.t; });
+    return d;
+  });
+  if (!part.batch && oldData.batch) part.batch = oldData.batch;
+  part.syncedAtMs = Math.max(part.syncedAtMs || 0, oldData.syncedAtMs || 0) || null;
+  return part;
+}
+function refresh(light) {
   if (state.demo) { state.data = demoData(); render(); return Promise.resolve(); }
   if (!inTauri()) return Promise.resolve();
+  if (state.refreshing) return Promise.resolve();
+  state.refreshing = true;
   setBusy(true);
-  return invoke("fetch_dashboard").then(function (data) {
-    state.data = data; render(); refreshVaultStatus();
-  }).catch(function (e) {
+  return invoke("fetch_dashboard", { recentDays: light ? recentDayKeys() : [] })
+    .then(function (data) {
+    state.data = mergePartial(state.data, data); render(); refreshVaultStatus();
+  }).then(function () { state.pollBackoffMs = 0; state.nextPollMs = 0; })
+  .catch(function (e) {
+    // Backoff: erro/cota não vira martelada a cada 30 s.
+    state.pollBackoffMs = Math.min(15 * 60000,
+      state.pollBackoffMs ? state.pollBackoffMs * 2 : 60000);
+    state.nextPollMs = Date.now() + state.pollBackoffMs;
     $("panel-status").textContent = "Não consegui ler os dados sincronizados: " + e;
     if (!state.data) { show("login"); $("login-status").textContent = String(e); }
-  }).finally(function () { setBusy(false); });
+  }).finally(function () { state.refreshing = false; setBusy(false); });
 }
 function checkAuth() {
   if (!inTauri()) {
     $("login-status").textContent =
-      "Prévia no navegador: o login de verdade roda no app Windows. Use a demonstração para ver o painel.";
+      "Prévia no navegador: o login de verdade roda no app desktop. Use a demonstração para ver o painel.";
     return;
   }
   invoke("auth_status").then(function (st) {
+    applyPlatform(st.platform, st.keyringLabel);
     if (!st.configured) {
       var w = $("login-config-warn");
       w.hidden = false;
@@ -308,20 +452,41 @@ function checkAuth() {
       $("btn-login").disabled = true;
     }
     $("account-info").textContent = st.signedIn
-      ? "Conectado como " + (st.email || st.name || "conta Google") + " (sessão no cofre do Windows)."
+      ? "Conectado como " + (st.email || st.name || "conta Google") + " (sessão no " + (state.keyringLabel || "cofre do sistema") + ")."
       : "Não conectado.";
+    // Cofre do sistema indisponível/bloqueado (ex.: Linux sem Secret
+    // Service) não é "não conectado": diz o motivo, sem fallback
+    // para arquivo.
+    if (st.keyringError) $("login-status").textContent = st.keyringError;
     if (st.signedIn) refresh();
   }).catch(function (e) { $("login-status").textContent = String(e); });
 }
 
-/* Polling honesto: só com janela visível; minimizada/oculta = pausa total. */
+/* Sincronização com o celular (26/12/2026): a cada 30 s com a janela
+   visível — mesmo sem foco, para acompanhar no segundo monitor
+   enquanto joga. Minimizada/oculta/bandeja = pausa total (sem
+   polling escondido). O celular sobe leitura nova a cada coleta
+   (~15 min) e em segundos com o app aberto; a idade do dado segue
+   sempre visível, sem fingir tempo real. */
 function schedulePolling() {
   if (state.timer) clearInterval(state.timer);
   state.timer = setInterval(function () {
-    if (document.hidden || !document.hasFocus()) return;
-    if (state.data && !state.demo) refresh();
-  }, 5 * 60000);
+    if (document.hidden) return;
+    if (state.data && !state.demo && Date.now() >= (state.nextPollMs || 0)) refresh(true);
+  }, 30000);
 }
+/* Idade do dado andando de segundo em segundo, mesmo entre buscas. */
+setInterval(function () {
+  if (document.hidden || !state.data) return;
+  // Herói reavalia idade/cinza localmente: rede caída não deixa
+  // potência velha verde fingindo atual (Sherlock 26/12).
+  if (state.tickCount === undefined) state.tickCount = 0;
+  if (++state.tickCount % 15 === 0 && !state.refreshing) render();
+  if (!state.data.syncedAtMs) return;
+  $("sync-age").textContent = "última sincronização " +
+    L.ageLabel(state.data.syncedAtMs) + " · " +
+    new Date(state.data.syncedAtMs).toLocaleString("pt-BR");
+}, 1000);
 document.addEventListener("visibilitychange", function () {
   if (document.hidden && $("opt-vault-lock-hide").checked && state.vaultUnlocked) lockVault();
   if (!document.hidden && state.data && !state.demo) refresh();
@@ -344,7 +509,7 @@ $("btn-exit-demo").addEventListener("click", function () {
 $("btn-refresh").addEventListener("click", refresh);
 $("btn-login").addEventListener("click", function () {
   setBusy(true);
-  $("login-status").textContent = "Abrindo o navegador do Windows para entrar com o Google…";
+  $("login-status").textContent = "Abrindo o navegador do sistema para entrar com o Google…";
   invoke("login_google").then(function () {
     $("login-status").textContent = "Login concluído. Lendo os dados sincronizados…";
     return checkAuth(), refresh();
@@ -368,7 +533,7 @@ $("opt-auto-theme").addEventListener("change", function (e) {
 $("opt-autostart").addEventListener("change", function (e) {
   invoke("set_autostart", { enabled: e.target.checked }).catch(function (err) {
     e.target.checked = !e.target.checked;
-    $("update-status").textContent = "Iniciar com o Windows: " + err;
+    $("update-status").textContent = "Iniciar com o " + platformLabel() + ": " + err;
   });
 });
 $("opt-tray").addEventListener("change", function (e) {
@@ -509,12 +674,12 @@ $("btn-plug-off").addEventListener("click", function () { plugCommand(false); })
 function demoUpdateResult() {
   return {
     available: true,
-    currentVersion: "3.0",
-    version: "3.1",
-    tag: "v3.1",
+    currentVersion: "3.1",
+    version: "3.2",
+    tag: "v3.2",
     notes: "DEMONSTRAÇÃO — notas de exemplo, não é uma release real.\n\n" +
-      "- Android e Windows na mesma versão, com as mesmas notas.\n" +
-      "- No Windows, baixar e instalar direto pelo app, com SHA-256 conferido.",
+      "- Android, Windows e Linux na mesma versão, com as mesmas notas.\n" +
+      "- No desktop, baixar e instalar direto pelo app, com SHA-256 conferido.",
     publishedAt: "",
     sizeBytes: 12 * 1024 * 1024,
     url: "https://github.com/niscofer/tomadasmart-releases/releases",
@@ -530,8 +695,9 @@ function setUpdateBusy(busy) {
 }
 function renderUpdate(result) {
   if (result && result.currentVersion) {
-    $("app-version").textContent = "v" + result.currentVersion + " · Windows";
-    $("footer-version").textContent = "TomadaSmart v" + result.currentVersion + " para Windows";
+    if (result.platform) applyPlatform(result.platform);
+    $("app-version").textContent = "v" + result.currentVersion + " · " + platformLabel();
+    $("footer-version").textContent = "TomadaSmart v" + result.currentVersion + " para " + platformLabel();
   }
   state.update = result && result.available ? result : null;
   state.updateArmed = false;
@@ -544,8 +710,8 @@ function renderUpdate(result) {
     return;
   }
   $("update-title").textContent = "Nova versão v" + result.version + " disponível";
-  var meta = ["Você está na v" + (result.currentVersion || "3.0"),
-    "instalador de " + L.fmtBytes(result.sizeBytes)];
+  var meta = ["Você está na v" + (result.currentVersion || "3.1"),
+    (result.assetName || "pacote " + platformLabel()) + " de " + L.fmtBytes(result.sizeBytes)];
   if (result.publishedAt) {
     var published = new Date(result.publishedAt);
     if (!isNaN(published.getTime())) {
@@ -578,9 +744,9 @@ function checkUpdate(manual) {
 function updatePhaseLabel(progress) {
   var phases = {
     checking: "Conferindo a release e o SHA-256 publicado…",
-    downloading: "Baixando o instalador…",
-    verifying: "Conferindo o SHA-256 do instalador…",
-    installing: "SHA-256 conferido. Abrindo o instalador…",
+    downloading: "Baixando o pacote " + platformLabel() + "…",
+    verifying: "Conferindo o SHA-256 do pacote…",
+    installing: "SHA-256 conferido. Instalando…",
   };
   var label = phases[progress.phase] || "Atualizando…";
   if (progress.totalBytes) {
@@ -601,9 +767,9 @@ function installUpdate() {
     $("btn-install-update").textContent =
       "Confirmar: baixar, conferir e instalar v" + state.update.version;
     $("update-message").textContent =
-      "Ao confirmar, o app baixa o instalador da release oficial, confere " +
-      "tamanho e SHA-256 e só então abre o instalador. Este app fecha " +
-      "para a instalação continuar.";
+      "Ao confirmar, o app baixa o pacote " + platformLabel() + " da " +
+      "release oficial, confere tamanho e SHA-256 e só então instala. " +
+      "Este app fecha para a instalação continuar.";
     return;
   }
   setUpdateBusy(true);
@@ -621,7 +787,7 @@ function installUpdate() {
         showUpdateProgress(progress);
         if (i === steps.length - 1) {
           $("update-message").textContent =
-            "Demonstração concluída: no app Windows real, o instalador conferido abriria agora.";
+            "Demonstração concluída: no app real, o pacote conferido seria instalado agora.";
           setUpdateBusy(false);
           state.updateArmed = false;
           $("btn-install-update").textContent = "Baixar e instalar";
