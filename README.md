@@ -2,18 +2,18 @@
 
 # ⚡ TomadaSmart
 
-### Sua tomada smart, seu consumo e seu custo — no celular e no PC
+### Sua tomada smart, seu consumo e seu custo — no celular, no PC e no Linux
 
-**Android + Windows, sempre na mesma versão e com as mesmas notas.**
+**Android + Windows + Linux, sempre na mesma versão e com as mesmas notas.**
 
-![Versão](https://img.shields.io/badge/vers%C3%A3o-v3.0-2ea44f)
-![Plataformas](https://img.shields.io/badge/plataformas-Android%20%7C%20Windows-1f6feb)
+![Versão](https://img.shields.io/badge/vers%C3%A3o-v3.1-2ea44f)
+![Plataformas](https://img.shields.io/badge/plataformas-Android%20%7C%20Windows%20%7C%20Linux-1f6feb)
 ![Última release](https://img.shields.io/github/v/release/niscofer/tomadasmart-releases?label=%C3%BAltima%20release)
 ![Atualização](https://img.shields.io/badge/atualiza%C3%A7%C3%A3o-dentro%20do%20app-8957e5)
 
 [📥 Baixar a versão mais recente](https://github.com/niscofer/tomadasmart-releases/releases/latest) ·
 [📜 Histórico de atualizações](CHANGELOG.md) ·
-[🪟 Código do app Windows](windows/)
+[🪟🐧 Código do app desktop (Windows + Linux)](windows/)
 
 </div>
 
@@ -27,7 +27,7 @@ inventar número. Leitura velha aparece cinza e rotulada como
 **"sem coleta"** (nunca zero disfarçado) e todo custo é rotulado como
 **estimativa**, com a base da conta visível.
 
-São dois aplicativos que nascem juntos a cada lançamento:
+São três aplicativos que nascem juntos a cada lançamento (o desktop é o mesmo código Tauri no Windows e no Linux):
 
 | | 📱 Android | 🪟 Windows |
 |---|---|---|
