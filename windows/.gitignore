@@ -10,3 +10,4 @@ oauth-client*.json
 client_secret*.json
 
 dist/
+dist-linux/
