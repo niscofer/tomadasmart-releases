@@ -1,17 +1,23 @@
-# TomadaSmart Windows — build do instalador no GitHub Actions (grátis em
-# repositório público). Este arquivo vive em .github/workflows/ na RAIZ do
-# repo niscofer/tomadasmart-releases; o código-fonte fica em windows/.
+# TomadaSmart desktop (Windows + Linux) — build no GitHub Actions
+# (grátis em repositório público). Este arquivo vive em
+# .github/workflows/ na RAIZ do repo niscofer/tomadasmart-releases;
+# o código-fonte fica em windows/.
 #
-# Lançamento combinado (Android + Windows, mesma versão/notas/release):
-# 1. Fonte Windows commitada e tag vX.Y criada sobre esse commit.
+# Lançamento combinado (Android + Windows + Linux, mesma
+# versão/notas/release):
+# 1. Fonte desktop commitada e tag vX.Y criada sobre esse commit.
 # 2. Hermes publica a release vX.Y com APK Android + latest.json.
 # 3. Este workflow compila a partir da TAG (nunca do HEAD solto), confere
-#    tag == versões do projeto e anexa setup.exe (+ .msi +
-#    SHA256SUMS-windows.txt) à MESMA release. O app Windows usa esse
-#    .exe + checksum para atualizar dentro dele.
+#    tag == versões do projeto e anexa à MESMA release:
+#    Windows: TomadaSmart-Windows-vX.Y-setup.exe (+ .msi +
+#      SHA256SUMS-windows.txt) — o app Windows atualiza dentro dele.
+#    Linux: TomadaSmart-Linux-vX.Y.AppImage (+ .deb amd64 +
+#      SHA256SUMS-linux.txt) — o app Linux atualiza dentro dele pelo
+#      AppImage; nunca recebe o instalador Windows.
 # 4. Pré-requisitos: secrets TOMADAS_WINDOWS_GOOGLE_CLIENT_ID e
-#    TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET. Sem eles, para com erro claro.
-name: Windows (instalador Tauri)
+#    TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET (mesmo cliente OAuth desktop
+#    nos dois sistemas). Sem eles, para com erro claro.
+name: Desktop (Windows + Linux, Tauri)
 
 on:
   workflow_dispatch:
@@ -21,7 +27,7 @@ on:
         required: true
         default: "v3.0"
       publish_asset:
-        description: "Anexar o instalador à release dessa tag?"
+        description: "Anexar os pacotes Windows + Linux à release dessa tag?"
         type: boolean
         required: true
         default: false
@@ -148,6 +154,10 @@ jobs:
             exit 1
           }
 
+      - name: Sherlock — varredura de segredo no instalador
+        shell: pwsh
+        run: python scripts/leak-scan.py --artifact "dist/TomadaSmart-Windows-$($env:RELEASE_TAG)-setup.exe"
+
       - name: Guardar instalador como artifact da execução
         uses: actions/upload-artifact@v4
         with:
@@ -155,30 +165,157 @@ jobs:
           path: windows/dist/*
           if-no-files-found: error
 
-  publish-windows:
+  build-linux:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: windows
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      # linuxdeploy/AppImage sem FUSE no runner:
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Validar tag e versões do projeto
+        run: |
+          set -euo pipefail
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Tag fora do padrão vX.Y/vX.Y.Z: $RELEASE_TAG" >&2; exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+$ ]]; then semver="$version.0"; else semver="$version"; fi
+          package=$(node -p "require('./package.json').version")
+          tauri=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cargo=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)
+          for found in "$package" "$tauri" "$cargo"; do
+            if [ "$found" != "$semver" ]; then
+              echo "Versão do projeto ($found) não bate com a tag $RELEASE_TAG ($semver)" >&2; exit 1
+            fi
+          done
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "RELEASE_SEMVER=$semver" >> "$GITHUB_ENV"
+
+      - name: Sherlock — varredura de segredos
+        run: python3 scripts/leak-scan.py
+
+      - name: Dependências do sistema (webkit2gtk etc.)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libdbus-1-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Testes da lógica e do Rust
+        run: |
+          node tests/logic.test.js
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Instalar CLI do Tauri
+        run: npm install --no-audit --no-fund
+
+      - name: Compilar AppImage + .deb (sem assinatura)
+        env:
+          TOMADAS_WINDOWS_GOOGLE_CLIENT_ID: ${{ secrets.TOMADAS_WINDOWS_GOOGLE_CLIENT_ID }}
+          TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET: ${{ secrets.TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TOMADAS_WINDOWS_GOOGLE_CLIENT_ID:-}" ]; then
+            echo "Falta o secret TOMADAS_WINDOWS_GOOGLE_CLIENT_ID (cliente OAuth Desktop app). Veja windows/docs/CONFIGURAR-LOGIN-GOOGLE.md" >&2; exit 1
+          fi
+          if [ -z "${TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET:-}" ]; then
+            echo "Falta o secret TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET. Veja windows/docs/CONFIGURAR-LOGIN-GOOGLE.md" >&2; exit 1
+          fi
+          rm -rf dist-linux src-tauri/target/release/bundle
+          # appimagetool recusa AppDir com arquivo sem leitura para
+          # "outros" (umask restritivo/ícone 0660): normaliza antes.
+          umask 0022
+          chmod -R a+rX src-tauri/icons
+          npm run tauri build -- --bundles deb
+          if ! npm run tauri build -- --bundles appimage; then
+            echo "Bundle AppImage falhou; tentando finalizar o AppDir com linuxdeploy após corrigir permissões" >&2
+            appdir=src-tauri/target/release/bundle/appimage
+            chmod -R a+rX "$appdir/TomadaSmart.AppDir"
+            (cd "$appdir" && PATH="$PWD/tools:$PATH" OUTPUT="TomadaSmart_${RELEASE_SEMVER}_amd64.AppImage" NO_STRIP=1 ./tools/linuxdeploy-*-x86_64.AppImage --appimage-extract-and-run --verbosity 1 --appdir TomadaSmart.AppDir --plugin gtk --output appimage)
+          fi
+
+      - name: Renomear assets e gerar SHA-256
+        run: |
+          set -euo pipefail
+          mkdir -p dist-linux
+          mapfile -t appimages < <(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | sort)
+          mapfile -t debs < <(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | sort)
+          if [ "${#appimages[@]}" -ne 1 ]; then
+            echo "Esperava exatamente 1 AppImage; achei: ${appimages[*]:-nenhum}" >&2; exit 1
+          fi
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "Esperava exatamente 1 .deb; achei: ${debs[*]:-nenhum}" >&2; exit 1
+          fi
+          arch=$(dpkg --print-architecture)
+          cp "${appimages[0]}" "dist-linux/TomadaSmart-Linux-$RELEASE_TAG.AppImage"
+          chmod +x "dist-linux/TomadaSmart-Linux-$RELEASE_TAG.AppImage"
+          cp "${debs[0]}" "dist-linux/TomadaSmart-Linux-$RELEASE_TAG-$arch.deb"
+          (cd dist-linux && sha256sum TomadaSmart-Linux-* > SHA256SUMS-linux.txt)
+          cat dist-linux/SHA256SUMS-linux.txt
+          expected="TomadaSmart-Linux-$RELEASE_TAG.AppImage"
+          if [ "$(grep -cE "^[0-9a-f]{64}  $expected$" dist-linux/SHA256SUMS-linux.txt)" -ne 1 ]; then
+            echo "SHA256SUMS-linux.txt sem exatamente uma linha de $expected; o update dentro do app Linux não sairia" >&2; exit 1
+          fi
+
+      - name: Sherlock — varredura de segredo nos pacotes Linux
+        run: |
+          python3 scripts/leak-scan.py --artifact "dist-linux/TomadaSmart-Linux-$RELEASE_TAG.AppImage"
+          python3 scripts/leak-scan.py --artifact dist-linux/*.deb
+
+      - name: Guardar pacotes Linux como artifact da execução
+        uses: actions/upload-artifact@v4
+        with:
+          name: tomadasmart-linux-${{ inputs.tag }}
+          path: windows/dist-linux/*
+          if-no-files-found: error
+
+  publish-desktop:
     if: ${{ inputs.publish_asset }}
-    needs: build-windows
-    runs-on: windows-latest
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
       RELEASE_TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Baixar instaladores compilados
+      - name: Baixar pacotes Windows compilados
         uses: actions/download-artifact@v4
         with:
           name: tomadasmart-windows-${{ inputs.tag }}
-          path: dist
+          path: dist-windows
+
+      - name: Baixar pacotes Linux compilados
+        uses: actions/download-artifact@v4
+        with:
+          name: tomadasmart-linux-${{ inputs.tag }}
+          path: dist-linux
 
       - name: Anexar à mesma release do Android
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+(\.\d+)?$') {
-            Write-Error "Tag fora do padrão vX.Y/vX.Y.Z: $env:RELEASE_TAG"
-            exit 1
-          }
-          $files = (Get-ChildItem dist -File | Sort-Object Name).FullName
-          if (-not $files) { Write-Error "Nenhum asset para publicar"; exit 1 }
-          gh release upload $env:RELEASE_TAG $files --clobber --repo niscofer/tomadasmart-releases
+          set -euo pipefail
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Tag fora do padrão vX.Y/vX.Y.Z: $RELEASE_TAG" >&2; exit 1
+          fi
+          ls -la dist-windows dist-linux
+          gh release upload "$RELEASE_TAG" dist-windows/* dist-linux/* --clobber --repo niscofer/tomadasmart-releases
