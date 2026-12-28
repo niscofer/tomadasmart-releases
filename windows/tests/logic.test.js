@@ -36,4 +36,20 @@ assert.strictEqual(L.compareVersions("v2.9.9", "3.0.0"), -1);
 assert.strictEqual(L.compareVersions("v3.1-beta", "3.0.0"), null);
 assert.strictEqual(L.fmtBytes(1536), "1,5 KB");
 
+
+const batch = L.batchLines({
+  updatedAtMs: now - 60000, unread: 2,
+  dnd: { enabled: true, start: "22:00", end: "07:00", activeNow: false },
+  quota: { month: "2026-12", used: 13000, limit: 26000, percent: 50,
+    projected: 26000, status: "dentro do limite configurado" },
+  away: { enabled: true, thresholdW: 60, sustainedMin: 30 },
+  webhooks: { discordEnabled: true, telegramEnabled: false },
+  cloudTimers: [{ deviceName: "PC", action: "desligar", time: "22:30", enable: true }],
+}, now).join("\n");
+assert.ok(batch.includes("2 não lida"));
+assert.ok(batch.includes("13000 de 26000"));
+assert.ok(batch.includes("nunca desliga por inferência"));
+assert.ok(batch.includes("Timer na nuvem: PC"));
+assert.ok(L.batchLines(null, now)[0].includes("Sem snapshot"));
+
 console.log("logic.test.js: todos os testes passaram");
