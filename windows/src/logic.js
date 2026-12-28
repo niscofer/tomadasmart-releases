@@ -143,11 +143,77 @@
     return isFinite(n) ? n : null;
   }
 
+  // Resumo seguro do lote sincronizado pelo celular. Só usa campos
+  // já filtrados pelo Rust; sem snapshot, diz que não há dado.
+  function batchLines(batch, now) {
+    if (!batch || typeof batch !== "object") {
+      return ["Sem snapshot do lote sincronizado ainda. Abra o app no celular e sincronize."];
+    }
+    var lines = [];
+    var unread = isFinite(batch.unread) ? batch.unread : null;
+    lines.push("Mensagens: " + (unread === null ? "sem contagem" : unread + " não lida(s)"));
+    if (batch.dnd) {
+      lines.push("Não perturbe: " + (batch.dnd.enabled === null || batch.dnd.enabled === undefined
+        ? "sem dado no snapshot"
+        : batch.dnd.enabled
+        ? (batch.dnd.start || "?") + "–" + (batch.dnd.end || "?")
+          + (batch.dnd.activeNow ? " · ativo no último snapshot" : "")
+        : "desligado"));
+    }
+    if (batch.quota && isFinite(batch.quota.used)) {
+      var q = "Cota Tuya neste celular (" + (batch.quota.month || "mês atual") + "): "
+        + batch.quota.used;
+      if (isFinite(batch.quota.limit) && batch.quota.limit > 0) {
+        q += " de " + batch.quota.limit;
+        if (isFinite(batch.quota.percent)) q += " (" + fmtNum(batch.quota.percent, 1) + "%)";
+      }
+      if (batch.quota.status) q += " · " + batch.quota.status;
+      if (isFinite(batch.quota.projected) && batch.quota.projected > 0) {
+        q += " · projeção pelo ritmo: cerca de " + batch.quota.projected + " (estimativa)";
+      }
+      lines.push(q);
+    }
+    if (batch.away) {
+      lines.push("Away: " + (batch.away.enabled === null || batch.away.enabled === undefined
+        ? "sem dado no snapshot"
+        : batch.away.enabled
+        ? "ligado no celular · avisa acima de " + fmtW(batch.away.thresholdW)
+          + " por " + (isFinite(batch.away.sustainedMin) ? batch.away.sustainedMin : "?")
+          + " min · nunca desliga por inferência"
+        : "desligado"));
+    }
+    if (batch.webhooks) {
+      lines.push("Webhooks: Discord " + (batch.webhooks.discordEnabled === true ? "ligado" : batch.webhooks.discordEnabled === false ? "desligado" : "sem dado")
+        + " · Telegram " + (batch.webhooks.telegramEnabled === true ? "ligado" : batch.webhooks.telegramEnabled === false ? "desligado" : "sem dado")
+        + " (credenciais ficam só no celular)");
+    }
+    if (Array.isArray(batch.cloudTimers)) {
+      if (!batch.cloudTimers.length) {
+        lines.push("Timer na nuvem: nenhum listado no último snapshot.");
+      } else {
+        batch.cloudTimers.slice(0, 8).forEach(function (t) {
+          var when = t.date && t.date !== "00000000" ? t.date
+            : t.loops === "1111111" ? "todos os dias"
+            : t.loops ? "loops=" + t.loops + " (ordem não interpretada)"
+            : "repetição não informada";
+          lines.push("Timer na nuvem: " + (t.deviceName || "tomada") + " · "
+            + (t.action || "ação não informada") + " às " + (t.time || "?")
+            + " · " + when
+            + " · " + (t.enable === true ? "ativo" : t.enable === false ? "pausado" : "estado não informado"));
+        });
+      }
+    }
+    if (isFinite(batch.updatedAtMs)) {
+      lines.push("Snapshot do lote: " + ageLabel(batch.updatedAtMs, now) + ".");
+    }
+    return lines;
+  }
+
   var api = { fmtNum: fmtNum, fmtW: fmtW, fmtKwh: fmtKwh, fmtBrl: fmtBrl,
     ageLabel: ageLabel, isStale: isStale, dayKey: dayKey,
     cycleRange: cycleRange, sumSummaries: sumSummaries,
     detectSessions: detectSessions, parseBrNumber: parseBrNumber,
-    fmtBytes: fmtBytes, parseVersion: parseVersion, compareVersions: compareVersions };
+    fmtBytes: fmtBytes, parseVersion: parseVersion, compareVersions: compareVersions, batchLines: batchLines };
   global.TomadaLogic = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);
