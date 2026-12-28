@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TomadaSmart para Windows</title>
+<title>TomadaSmart</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -11,7 +11,7 @@
   <div class="brand">
     <div class="logo" aria-hidden="true">⚡</div>
     <div>
-      <h1>TomadaSmart <span id="app-version" class="ver">v3.0 · Windows</span></h1>
+      <h1>TomadaSmart <span id="app-version" class="ver">v3.1</span></h1>
       <p class="tagline">Painel dos dados sincronizados pelo seu celular. Ligar/desligar só com o cofre de chaves desbloqueado pela sua senha.</p>
     </div>
   </div>
@@ -34,7 +34,7 @@
         <h2 id="update-title">Atualização disponível</h2>
         <p id="update-meta" class="muted small"></p>
       </div>
-      <span class="pill-state on">Android + Windows</span>
+      <span class="pill-state on" id="update-pill">Android + Windows + Linux</span>
     </div>
     <p id="update-message" role="status"></p>
     <details id="update-notes-wrap" open>
@@ -45,11 +45,9 @@
       <progress id="update-progress" max="100" value="0"></progress>
       <p id="update-progress-label" class="muted small" role="status"></p>
     </div>
-    <p class="muted small">O download vem da mesma release oficial do Android.
-    Antes de abrir, o app confere tamanho e SHA-256 do instalador. Nada é
-    baixado ou instalado sem a sua confirmação. A atualização interna usa
-    o instalador NSIS do usuário atual; se você instalou pelo MSI, prefira
-    o setup.exe nas próximas instalações para não duplicar o app.</p>
+    <p class="muted small" id="update-note">O download vem da mesma release oficial do Android.
+    Antes de instalar, o app confere tamanho e SHA-256 do pacote desta
+    plataforma. Nada é baixado ou instalado sem a sua confirmação.</p>
     <div class="row">
       <button id="btn-install-update" class="btn primary" type="button">Baixar e instalar</button>
       <button id="btn-open-release" class="btn" type="button">Ver página da release</button>
@@ -61,8 +59,8 @@
   <section id="view-login" class="card login-card">
     <h2>Entrar com a sua conta Google</h2>
     <p>Use a <strong>mesma conta</strong> do app Android. O login abre no
-    navegador do Windows (nunca dentro do app), e o painel lê só os dados
-    que o celular já sincronizou para a sua conta — sem chave da Tuya em claro neste PC; comandar só com o cofre desbloqueado pela sua senha.</p>
+    navegador do sistema (nunca dentro do app), e o painel lê só os dados
+    que o celular já sincronizou para a sua conta — sem chave da Tuya em claro neste computador; comandar só com o cofre desbloqueado pela sua senha.</p>
     <p id="login-config-warn" class="warn" hidden></p>
     <div class="row">
       <button id="btn-login" class="btn primary" type="button">Entrar com o Google</button>
@@ -71,7 +69,7 @@
     <p id="login-status" class="muted" role="status"></p>
     <p class="muted small">Ainda não sincronizou? No Android: Ajustes → Conta Google →
     entrar e sincronizar. A potência mostrada aqui é a da última
-    sincronização, sempre com a idade visível — não é tempo real.</p>
+    sincronização, sempre com a idade visível. Com o app do celular aberto, leitura nova chega em segundos; em segundo plano, a cada coleta (~15 min).</p>
   </section>
 
   <!-- Painel -->
@@ -80,7 +78,7 @@
     <p id="panel-status" class="muted" role="status"></p>
 
     <section id="vault-card" class="card">
-      <h3>🔐 Cofre de chaves — ligar/desligar pelo PC</h3>
+      <h3>🔐 Cofre de chaves — ligar/desligar pelo computador</h3>
       <p class="muted small">As chaves da Tuya chegam do celular só criptografadas com a sua senha do cofre.
       Sem entrar na sua conta Google ninguém baixa o cofre; sem a senha, ninguém abre.
       A senha e as chaves descriptografadas vivem só na memória deste app e somem ao bloquear,
@@ -93,9 +91,9 @@
         <button id="btn-vault-hello" class="btn" type="button" hidden>🔑 Desbloquear com Windows Hello</button>
         <button id="btn-vault-lock" class="btn" type="button" hidden>Bloquear agora</button>
       </div>
-      <label class="check"><input type="checkbox" id="opt-vault-hello-remember">
+      <label class="check" id="hello-remember-row" hidden><input type="checkbox" id="opt-vault-hello-remember">
         Lembrar neste PC e desbloquear com Windows Hello (digital, rosto ou PIN)</label>
-      <p class="muted small">Conveniência, não passkey: ao marcar, a senha do cofre fica guardada no
+      <p class="muted small" id="hello-note" hidden>Conveniência, não passkey: ao marcar, a senha do cofre fica guardada no
       cofre de credenciais do Windows e o Hello só confirma que é você na tela. Qualquer programa
       rodando na sua conta do Windows poderia ler essa credencial — a senha digitada continua sendo
       o caminho mais forte. <button id="btn-vault-hello-disable" class="linklike" type="button" hidden>Esquecer neste PC</button></p>
@@ -170,24 +168,31 @@
         <ul id="sessions" class="sessions"></ul>
         <p id="sessions-empty" class="muted" hidden>Sem sessões detectadas nas leituras sincronizadas de hoje/ontem.</p>
       </article>
+
+      <article class="card wide">
+        <h3>Mensagens, cota e automações <span class="muted small">(snapshot seguro do celular; sem credenciais)</span></h3>
+        <ul id="batch-lines" class="sessions"></ul>
+        <ul id="batch-messages" class="sessions"></ul>
+        <p class="muted small">Configurar DND, Away, webhooks e timer na nuvem é no celular. Aqui o computador só mostra o estado sincronizado, com a idade do snapshot.</p>
+      </article>
     </div>
   </section>
 
   <!-- Ajustes -->
   <section id="view-settings" class="card" hidden>
-    <h2>Ajustes deste PC</h2>
+    <h2>Ajustes deste computador</h2>
     <h3>Tema (os mesmos 6 do Android)</h3>
     <div id="theme-grid" class="theme-grid"></div>
     <label class="check"><input type="checkbox" id="opt-auto-theme">
-      Automático claro/escuro do Windows (Luz do Dia de dia, Floresta Elétrica à noite)</label>
+      Automático claro/escuro do sistema (Luz do Dia de dia, Floresta Elétrica à noite)</label>
 
-    <h3>Windows</h3>
+    <h3 id="settings-system-title">Sistema</h3>
     <label class="check"><input type="checkbox" id="opt-autostart">
-      Iniciar com o Windows (minimizado na bandeja)</label>
+      <span id="autostart-label">Iniciar com o sistema (minimizado na bandeja)</span></label>
     <label class="check"><input type="checkbox" id="opt-tray">
       Fechar a janela mantém o app na bandeja do sistema</label>
     <p class="muted small">Com a janela oculta ou minimizada, o painel não busca
-    dados novos (sem polling escondido). Ao voltar, ele atualiza sozinho.</p>
+    dados novos (sem polling escondido). Visível, busca a cada 30 s mesmo sem foco; ao voltar, atualiza sozinho.</p>
 
     <h3>Conta</h3>
     <p id="account-info" class="muted">Não conectado.</p>
@@ -196,19 +201,16 @@
       <button id="btn-check-update" class="btn" type="button">Procurar atualização</button>
     </div>
     <p id="update-status" class="muted" role="status"></p>
-    <p class="muted small">Atualização direto neste app: ele procura na
+    <p class="muted small" id="update-settings-note">Atualização direto neste app: ele procura na
     mesma release oficial do Android, mostra as novidades e, com a sua
-    confirmação, baixa o instalador Windows conferindo tamanho e SHA-256
-    antes de abrir. O instalador não tem assinatura Authenticode (app
-    pessoal) — o SmartScreen pode avisar na primeira vez: “Mais
-    informações” → “Executar assim mesmo”, só para o instalador conferido
-    por este app ou baixado da página oficial do projeto.</p>
+    confirmação, baixa o pacote desta plataforma conferindo tamanho e
+    SHA-256 antes de instalar.</p>
     <button id="btn-close-settings" class="btn primary" type="button">Voltar ao painel</button>
   </section>
 </main>
 
 <footer class="muted small">
-  <span id="footer-version">TomadaSmart v3.0 para Windows</span> · energia e custo são
+  <span id="footer-version">TomadaSmart v3.1</span> · energia e custo são
   estimativas pelas leituras do celular, sempre com a idade do dado visível.
 </footer>
 
