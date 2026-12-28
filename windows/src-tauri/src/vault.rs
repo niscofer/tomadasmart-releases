@@ -87,7 +87,7 @@ impl VaultState {
             }
         }
     }
-    fn is_unlocked_fresh(&self) -> bool {
+    pub(crate) fn is_unlocked_fresh(&self) -> bool {
         if let Ok(mut slot) = self.unlocked.lock() {
             if let Some(vault) = slot.as_ref() {
                 if now_ms().saturating_sub(vault.unlocked_at_ms) <= AUTO_LOCK_MS {
@@ -179,9 +179,17 @@ fn decrypt_vault(
         .decrypt(Nonce::from_slice(&iv), data.as_ref())
         .map_err(|_| "senha do cofre incorreta (ou cofre adulterado)".to_string());
     key_bytes.fill(0);
-    let plain = plain?;
-    let payload: Value = serde_json::from_slice(&plain)
-        .map_err(|_| "cofre aberto, mas conteúdo inválido".to_string())?;
+    let mut plain = plain?;
+    let payload: Value = match serde_json::from_slice(&plain) {
+        Ok(payload) => payload,
+        Err(_) => {
+            plain.fill(0);
+            return Err("cofre aberto, mas conteúdo inválido".into());
+        }
+    };
+    // O texto claro já virou Value; zera o buffer cru (as cópias em
+    // String dentro do Value são o limite honesto deste desenho).
+    plain.fill(0);
     let access_id = payload
         .pointer("/keys/accessId")
         .and_then(|v| v.as_str())
@@ -277,7 +285,7 @@ pub async fn vault_status(state: State<'_, AppState>) -> Result<Value, String> {
             hello_forget();
             Ok(json!({
                 "exists": false, "unlocked": false,
-                "message": "Nenhum cofre criado ainda. No celular: Ajustes → Cofre de chaves (app Windows)."
+                "message": "Nenhum cofre criado ainda. No celular: Ajustes → Cofre de chaves."
             }))
         }
         Some(doc) => {
@@ -310,7 +318,18 @@ fn vault_devices_json(state: &AppState) -> Value {
 #[tauri::command]
 pub async fn vault_unlock(
     state: State<'_, AppState>,
-    password: String,
+    mut password: String,
+    remember_hello: Option<bool>,
+) -> Result<Value, String> {
+    let result = vault_unlock_checked(state, &password, remember_hello).await;
+    // A cópia da senha que veio da UI não fica na memória liberada.
+    wipe_string(&mut password);
+    result
+}
+
+async fn vault_unlock_checked(
+    state: State<'_, AppState>,
+    password: &str,
     remember_hello: Option<bool>,
 ) -> Result<Value, String> {
     // Rate limit local: 5 erros = 30 s, 10 = 5 min (força bruta
@@ -337,12 +356,14 @@ pub async fn vault_unlock(
     {
         return Err("já há uma tentativa de abrir o cofre em andamento".into());
     }
-    let result = vault_unlock_inner(&state, &password).await;
+    let result = vault_unlock_inner(&state, password).await;
     state.vault.unlock_busy.store(false, Ordering::SeqCst);
-    // Windows Hello (conveniência opt-in): só guarda a senha no
-    // Credential Manager DEPOIS de ela abrir o cofre de verdade.
-    if result.is_ok() && remember_hello.unwrap_or(false) {
-        let _ = hello_save_password(&password);
+    // Windows Hello (conveniência opt-in, SÓ Windows): só guarda a
+    // senha no Credential Manager DEPOIS de ela abrir o cofre de
+    // verdade. No Linux não há Hello: a senha digitada é o caminho,
+    // e nada é guardado no Secret Service por esta opção.
+    if cfg!(target_os = "windows") && result.is_ok() && remember_hello.unwrap_or(false) {
+        let _ = hello_save_password(password);
     }
     result
 }
@@ -664,6 +685,13 @@ fn ledger(app: &tauri::AppHandle, hash: &str, stage: &str, target: &str, detail:
     use tauri::Manager;
     if let Ok(dir) = app.path().app_data_dir() {
         let _ = std::fs::create_dir_all(&dir);
+        // No Linux a pasta de dados nasce com o umask (geralmente
+        // legível por outros usuários locais): fecha para o dono.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
         let line = json!({
             "atMs": now_ms(), "hash": hash, "stage": stage,
             "target": target, "detail": detail
@@ -675,6 +703,11 @@ fn ledger(app: &tauri::AppHandle, hash: &str, stage: &str, target: &str, detail:
             .append(true)
             .open(dir.join("command-ledger.jsonl"))
         {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            }
             let _ = writeln!(file, "{line}");
         }
     }
@@ -765,7 +798,7 @@ async fn plug_command_body(
     vault: &mut UnlockedVault,
 ) -> Result<Value, String> {
     let target = if on { "on" } else { "off" };
-    ledger(app, hash, "intent", target, "windows");
+    ledger(app, hash, "intent", target, crate::PLATFORM_ID);
     let device = find_device(vault, hash)?.clone();
     // Estado fresco antes: offline/desconhecido não finge sucesso.
     let before = match read_plug_state(vault, &device.id).await {
@@ -881,10 +914,10 @@ const HELLO_KEYRING_USER: &str = "vault-password-hello";
 
 fn hello_save_password(password: &str) -> Result<(), String> {
     let entry = keyring::Entry::new(crate::KEYRING_SERVICE, HELLO_KEYRING_USER)
-        .map_err(|e| format!("cofre do Windows indisponível: {e}"))?;
-    entry
-        .set_password(password)
-        .map_err(|e| format!("não consegui guardar no cofre do Windows: {e}"))
+        .map_err(|e| format!("{} indisponível: {e}", crate::KEYRING_LABEL))?;
+    entry.set_password(password).map_err(|e| {
+        format!("não consegui guardar no {}: {e}", crate::KEYRING_LABEL)
+    })
 }
 
 fn hello_saved_password() -> Option<String> {
@@ -949,14 +982,17 @@ fn hello_verify(hwnd_isize: isize) -> Result<(), String> {
 
 #[cfg(not(target_os = "windows"))]
 fn hello_verify(_hwnd_isize: isize) -> Result<(), String> {
-    Err("Windows Hello só existe no Windows.".into())
+    Err("Windows Hello só existe no Windows; no Linux, desbloqueie com a senha do cofre.".into())
 }
 
 #[tauri::command]
 pub fn vault_hello_status() -> Value {
     json!({
-        "saved": hello_saved_password().is_some(),
-        "platform": cfg!(target_os = "windows")
+        // Hello só existe no Windows; no Linux "saved" fica falso
+        // para a UI esconder a opção em vez de prometer o que não há.
+        "saved": cfg!(target_os = "windows") && hello_saved_password().is_some(),
+        "platform": cfg!(target_os = "windows"),
+        "platformName": crate::PLATFORM_LABEL
     })
 }
 
@@ -965,6 +1001,16 @@ pub async fn vault_unlock_hello(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
+    // Fora do Windows nem lê a senha guardada: se algum build antigo
+    // deixou uma no Secret Service, apaga em vez de mantê-la viva sem
+    // caminho de uso (Hello não existe no Linux).
+    if !cfg!(target_os = "windows") {
+        hello_forget();
+        return Err(
+            "Windows Hello só existe no Windows; neste sistema o cofre abre com a senha digitada"
+                .into(),
+        );
+    }
     let password = hello_saved_password().ok_or(
         "nenhuma senha guardada para o Windows Hello neste PC; desbloqueie com a senha marcando a opção de lembrar",
     )?;
