@@ -1,4 +1,4 @@
-//! TomadaSmart para Windows v3.0 — núcleo Rust (Tauri 2).
+//! TomadaSmart desktop (Windows + Linux) v3.1 — núcleo Rust (Tauri 2).
 //!
 //! Leitura + comando com cofre (ver vault.rs):
 //! - Chaves da Tuya só chegam cifradas do celular e só abrem com a
@@ -10,8 +10,9 @@
 //!   exposto: o parser de settings usa whitelist de campos.
 //! - Login Google no navegador do sistema (OAuth authorization code +
 //!   PKCE S256, redirect loopback 127.0.0.1) — nunca em WebView.
-//! - Tokens vivem só aqui: refresh token no Windows Credential Manager
-//!   (crate `keyring`), ID token em memória. O frontend recebe apenas
+//! - Tokens vivem só aqui: refresh token no cofre do sistema via crate
+//!   `keyring` (Windows Credential Manager; no Linux, Secret Service —
+//!   GNOME Keyring/KWallet), ID token em memória. O frontend recebe apenas
 //!   dados já filtrados.
 //!
 //! A `FIREBASE_API_KEY` abaixo é identificação pública do projeto
@@ -44,9 +45,53 @@ mod vault;
 
 const PROJECT_ID: &str = "tomadasmart-17db0";
 const FIREBASE_API_KEY: &str = "AIzaSyCUeurecydta751M6anW6iJmxb63S9SVok";
-const GOOGLE_CLIENT_ID: Option<&str> = option_env!("TOMADAS_WINDOWS_GOOGLE_CLIENT_ID");
-const GOOGLE_CLIENT_SECRET: Option<&str> = option_env!("TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET");
+// Nome atual da CI é o *_WINDOWS_* (histórico); *_DESKTOP_* é o nome
+// futuro e *_LINUX_* é aceito para a CI do Linux não gerar build sem
+// login em silêncio. Um cliente Desktop só, nas duas plataformas.
+const GOOGLE_CLIENT_ID: Option<&str> = match option_env!("TOMADAS_DESKTOP_GOOGLE_CLIENT_ID") {
+    Some(v) => Some(v),
+    None => match option_env!("TOMADAS_WINDOWS_GOOGLE_CLIENT_ID") {
+        Some(v) => Some(v),
+        None => option_env!("TOMADAS_LINUX_GOOGLE_CLIENT_ID"),
+    },
+};
+const GOOGLE_CLIENT_SECRET: Option<&str> =
+    match option_env!("TOMADAS_DESKTOP_GOOGLE_CLIENT_SECRET") {
+        Some(v) => Some(v),
+        None => match option_env!("TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET") {
+            Some(v) => Some(v),
+            None => option_env!("TOMADAS_LINUX_GOOGLE_CLIENT_SECRET"),
+        },
+    };
+// Identificador mantido igual ao do Windows para não quebrar dados/
+// autostart de quem já usa; no Linux ele só nomeia o item no Secret
+// Service e a pasta de dados do app.
 const KEYRING_SERVICE: &str = "com.nycollas.tomadasmart.windows";
+pub(crate) const PLATFORM_LABEL: &str = if cfg!(target_os = "windows") {
+    "Windows"
+} else if cfg!(target_os = "linux") {
+    "Linux"
+} else if cfg!(target_os = "macos") {
+    "macOS"
+} else {
+    "Computador"
+};
+pub(crate) const PLATFORM_ID: &str = if cfg!(target_os = "windows") {
+    "windows"
+} else if cfg!(target_os = "linux") {
+    "linux"
+} else if cfg!(target_os = "macos") {
+    "macos"
+} else {
+    "desktop"
+};
+pub(crate) const KEYRING_LABEL: &str = if cfg!(target_os = "windows") {
+    "cofre de credenciais do Windows"
+} else if cfg!(target_os = "linux") {
+    "Secret Service do Linux (GNOME Keyring/KWallet)"
+} else {
+    "cofre de credenciais do sistema"
+};
 const KEYRING_USER: &str = "firebase-session";
 const RELEASES_URL: &str = "https://github.com/niscofer/tomadasmart-releases/releases";
 
@@ -55,6 +100,7 @@ struct AppState {
     close_to_tray: AtomicBool,
     pending_update: Mutex<Option<PendingUpdate>>,
     update_installing: AtomicBool,
+    login_busy: AtomicBool,
     id_token: Mutex<Option<(String, u64)>>, // (token, expira em ms)
     vault: vault::VaultState,
 }
@@ -116,21 +162,55 @@ fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-// ---------- cofre do sistema (Windows Credential Manager) ----------
+// ---------- cofre do sistema (keyring: Credential Manager / Secret Service) ----------
 
-fn load_session() -> Option<Session> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?;
-    let raw = entry.get_password().ok()?;
-    serde_json::from_str(&raw).ok()
+/// Sessão guardada, distinguindo "não há sessão" de "cofre do sistema
+/// indisponível/bloqueado". No Linux sem Secret Service ativo
+/// (GNOME Keyring/KWallet) ou com a coleção bloqueada, fingir que é
+/// só "não conectado" gera loop de login; e NUNCA há fallback para
+/// arquivo em claro — sem cofre do sistema, sem sessão guardada.
+fn load_session() -> Result<Option<Session>, String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .map_err(|e| keyring_unavailable(&e))?;
+    match entry.get_password() {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|_| "a sessão guardada está ilegível; entre com o Google de novo".to_string()),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(keyring_unavailable(&e)),
+    }
+}
+
+fn keyring_unavailable(e: &keyring::Error) -> String {
+    if cfg!(target_os = "linux") {
+        format!(
+            "{KEYRING_LABEL} indisponível ou bloqueado ({e}). Instale/ative o GNOME Keyring ou o KWallet e desbloqueie a coleção; a sessão nunca é guardada em arquivo."
+        )
+    } else {
+        format!("{KEYRING_LABEL} indisponível ({e})")
+    }
+}
+
+/// Confere o cofre do sistema ANTES de abrir o navegador do login:
+/// descobrir só no fim do OAuth que a sessão não pode ser guardada
+/// (Linux sem Secret Service) desperdiça o login e confunde.
+fn probe_keyring() -> Result<(), String> {
+    // Sessão ilegível não bloqueia: o login novo sobrescreve a entrada.
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .map_err(|e| format!("login não iniciado: {}", keyring_unavailable(&e)))?;
+    match entry.get_password() {
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("login não iniciado: {}", keyring_unavailable(&e))),
+    }
 }
 
 fn save_session(session: &Session) -> Result<(), String> {
     let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|e| format!("cofre do Windows indisponível: {e}"))?;
+        .map_err(|e| keyring_unavailable(&e))?;
     let raw = serde_json::to_string(session).map_err(|e| e.to_string())?;
     entry
         .set_password(&raw)
-        .map_err(|e| format!("não consegui guardar a sessão no cofre do Windows: {e}"))
+        .map_err(|e| format!("não consegui guardar a sessão: {}", keyring_unavailable(&e)))
 }
 
 fn clear_session() {
@@ -144,7 +224,11 @@ fn clear_session() {
 fn http() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(25))
-        .user_agent(concat!("TomadaSmart-Windows/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!(
+            "TomadaSmart-{}/{}",
+            PLATFORM_LABEL,
+            env!("CARGO_PKG_VERSION")
+        ))
         .build()
         .map_err(|e| e.to_string())
 }
@@ -217,33 +301,51 @@ struct AuthStatus {
     signed_in: bool,
     email: String,
     name: String,
+    platform: &'static str,
+    #[serde(rename = "keyringLabel")]
+    keyring_label: &'static str,
+    #[serde(rename = "keyringError")]
+    keyring_error: String,
 }
 
 #[tauri::command]
 fn auth_status() -> AuthStatus {
+    let base = AuthStatus {
+        configured: oauth_configured(),
+        signed_in: false,
+        email: String::new(),
+        name: String::new(),
+        platform: PLATFORM_LABEL,
+        keyring_label: KEYRING_LABEL,
+        keyring_error: String::new(),
+    };
     match load_session() {
-        Some(s) => AuthStatus {
-            configured: oauth_configured(),
+        Ok(Some(s)) => AuthStatus {
             signed_in: true,
             email: s.email,
             name: s.name,
+            ..base
         },
-        None => AuthStatus {
-            configured: oauth_configured(),
-            signed_in: false,
-            email: String::new(),
-            name: String::new(),
+        Ok(None) => base,
+        Err(e) => AuthStatus {
+            keyring_error: e,
+            ..base
         },
     }
 }
 
-/// Espera o redirect do Google em 127.0.0.1 (uma única requisição,
-/// com state conferido e prazo de 5 minutos). Roda em thread bloqueante.
+/// Espera o redirect do Google em 127.0.0.1 (prazo de 5 minutos).
+/// Só a requisição em /callback com o `state` exato decide o login:
+/// conexão especulativa do navegador, favicon ou sonda de outro
+/// processo local recebe 404 e NÃO aborta o login (antes, a primeira
+/// conexão qualquer derrubava o fluxo). Teto de conexões estranhas
+/// para não virar espera infinita. Roda em thread bloqueante.
 fn wait_oauth_callback(listener: TcpListener, expected_state: String) -> Result<String, String> {
     listener
         .set_nonblocking(true)
         .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(300);
+    let mut stray = 0u32;
     loop {
         if Instant::now() > deadline {
             return Err("o login demorou demais e expirou; tente de novo".into());
@@ -251,47 +353,88 @@ fn wait_oauth_callback(listener: TcpListener, expected_state: String) -> Result<
         match listener.accept() {
             Ok((mut stream, _)) => {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                // Lê até o fim dos cabeçalhos (a linha do pedido pode
+                // vir fatiada), com teto de 8 KB.
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.len() >= 8192
+                                || buf.windows(4).any(|w| w == b"\r\n\r\n")
+                            {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&buf).into_owned();
                 let target = request
                     .lines()
                     .next()
                     .and_then(|line| line.split_whitespace().nth(1))
                     .unwrap_or("")
                     .to_string();
+                let (path, query) = match target.split_once('?') {
+                    Some((path, query)) => (path.to_string(), query.to_string()),
+                    None => (target.clone(), String::new()),
+                };
                 let mut params: HashMap<String, String> = HashMap::new();
-                if let Some((_, query)) = target.split_once('?') {
-                    for pair in query.split('&') {
-                        if let Some((k, v)) = pair.split_once('=') {
-                            params.insert(pct_decode(k), pct_decode(v));
-                        }
+                for pair in query.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        params.insert(pct_decode(k), pct_decode(v));
                     }
                 }
-                let ok_state = params.get("state").map(|s| s == &expected_state).unwrap_or(false);
-                let (title, body) = if ok_state && params.contains_key("code") {
+                let ok_state = path == "/callback"
+                    && params
+                        .get("state")
+                        .map(|s| s == &expected_state)
+                        .unwrap_or(false);
+                if !ok_state {
+                    stray += 1;
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                    );
+                    if stray > 32 {
+                        return Err(
+                            "conexões estranhas demais na escuta do login; tente de novo"
+                                .into(),
+                        );
+                    }
+                    continue;
+                }
+                let (title, body) = if params.contains_key("code") {
                     ("Login concluído", "Pode fechar esta aba e voltar ao TomadaSmart.")
                 } else {
                     ("Login não concluído", "Volte ao TomadaSmart e tente de novo.")
                 };
                 let html = format!(
                     "<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\">\
-                     <title>{title}</title><body style=\"font-family:Segoe UI,sans-serif;\
+                     <title>{title}</title><body style=\"font-family:system-ui,sans-serif;\
                      background:#0A120D;color:#F2F7F3;text-align:center;padding:48px\">\
                      <h1>⚡ {title}</h1><p>{body}</p></body></html>"
                 );
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                     Content-Length: {}\r\nCache-Control: no-store\r\n\
+                     Referrer-Policy: no-referrer\r\n\
+                     X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{}",
                     html.len(),
                     html
                 );
                 let _ = stream.write_all(response.as_bytes());
                 if let Some(err) = params.get("error") {
-                    return Err(format!("o Google recusou o login ({err})"));
-                }
-                if !ok_state {
-                    return Err("o retorno do login não confere com o pedido (state diferente)".into());
+                    // Só código de erro do Google, saneado e curto:
+                    // nada de ecoar texto arbitrário na tela.
+                    let code: String = err
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                        .take(64)
+                        .collect();
+                    return Err(format!("o Google recusou o login ({code})"));
                 }
                 return params
                     .get("code")
@@ -308,9 +451,20 @@ fn wait_oauth_callback(listener: TcpListener, expected_state: String) -> Result<
 
 #[tauri::command]
 async fn login_google(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state
+        .login_busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("já há um login em andamento; conclua no navegador".into());
+    }
+    let _guard = BusyGuard(&state.login_busy);
     let client_id = GOOGLE_CLIENT_ID
         .filter(|s| !s.trim().is_empty())
         .ok_or("cliente OAuth de desktop não configurado neste build")?;
+    // Sem cofre do sistema utilizável (Linux sem Secret Service),
+    // nem abre o navegador: a sessão não teria onde morar.
+    probe_keyring()?;
     let verifier = random_urlsafe(64)?;
     let oauth_state = random_urlsafe(32)?;
     let challenge = base64_url(&Sha256::digest(verifier.as_bytes()));
@@ -417,7 +571,7 @@ fn logout(state: State<'_, AppState>) {
 }
 
 async fn ensure_id_token(state: &AppState) -> Result<(String, String), String> {
-    let session = load_session().ok_or("entre com o Google primeiro")?;
+    let session = load_session()?.ok_or("entre com o Google primeiro")?;
     if let Ok(cache) = state.id_token.lock() {
         if let Some((token, expiry)) = cache.as_ref() {
             if *expiry > now_ms() + 300_000 {
@@ -552,8 +706,26 @@ struct DeviceMeta {
     icon: String,
 }
 
+/// `recent_days` vazio = leitura completa (abertura/manual).
+/// Com dias (hoje/ontem) = leitura leve do polling de 30 s: só esses
+/// documentos por tomada, para não estourar a cota gratuita do
+/// Firestore relendo 35 dias a cada meia minuto.
 #[tauri::command]
-async fn fetch_dashboard(state: State<'_, AppState>) -> Result<Value, String> {
+async fn fetch_dashboard(
+    state: State<'_, AppState>,
+    recent_days: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let recent_days: Vec<String> = recent_days
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| {
+            d.len() == 10
+                && d.bytes().enumerate().all(|(i, b)| {
+                    if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() }
+                })
+        })
+        .take(3)
+        .collect();
     let (uid, token) = ensure_id_token(&state).await?;
     let base = firestore_base(&uid);
 
@@ -613,8 +785,28 @@ async fn fetch_dashboard(state: State<'_, AppState>) -> Result<Value, String> {
         } else {
             format!("-{}", pct(&dev.hash))
         };
-        let mut summaries = list_collection(&format!("{base}/dailySummaries{suffix}"), &token).await?;
-        let mut history = list_collection(&format!("{base}/historyDays{suffix}"), &token).await?;
+        let (mut summaries, mut history) = if recent_days.is_empty() {
+            (
+                list_collection(&format!("{base}/dailySummaries{suffix}"), &token).await?,
+                list_collection(&format!("{base}/historyDays{suffix}"), &token).await?,
+            )
+        } else {
+            let mut sums = Vec::new();
+            let mut hist = Vec::new();
+            for day in &recent_days {
+                if let Some(doc) =
+                    get_json(&format!("{base}/dailySummaries{suffix}/{day}"), Some(&token)).await?
+                {
+                    sums.push(fs_fields(&doc));
+                }
+                if let Some(doc) =
+                    get_json(&format!("{base}/historyDays{suffix}/{day}"), Some(&token)).await?
+                {
+                    hist.push(fs_fields(&doc));
+                }
+            }
+            (sums, hist)
+        };
         if !dev.hash.is_empty() && dev.hash == legacy_hash && summaries.is_empty() && history.is_empty() {
             summaries = list_collection(&format!("{base}/dailySummaries"), &token).await?;
             history = list_collection(&format!("{base}/historyDays"), &token).await?;
@@ -688,10 +880,113 @@ async fn fetch_dashboard(state: State<'_, AppState>) -> Result<Value, String> {
         }));
     }
 
+    // Snapshot do lote pós-v3.0 (centro de mensagens/DND/cota/Away/
+    // webhooks ligados/timers na nuvem). Whitelist rígida: mesmo que
+    // o documento privado traga campo a mais, segredo/SSID/Device ID
+    // nunca atravessa para a UI.
+    let batch_doc = get_json(&format!("{base}/batch/app"), Some(&token))
+        .await
+        .ok()
+        .flatten();
+    let batch_raw = batch_doc.as_ref().map(fs_fields).unwrap_or_default();
+    let batch_snapshot: Value = batch_raw
+        .get("snapshotJson")
+        .and_then(|v| v.as_str())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or(Value::Null);
+    let pick_bool = |obj: &Value, key: &str| -> Value {
+        obj.get(key).and_then(|v| v.as_bool()).map(|b| json!(b)).unwrap_or(Value::Null)
+    };
+    let pick_num = |obj: &Value, key: &str| -> Value {
+        match obj.get(key) {
+            Some(Value::Number(n)) => Value::Number(n.clone()),
+            _ => Value::Null,
+        }
+    };
+    let pick_str = |obj: &Value, key: &str, max: usize| -> Value {
+        obj.get(key)
+            .and_then(|v| v.as_str())
+            .map(|s| json!(s.chars().take(max).collect::<String>()))
+            .unwrap_or(Value::Null)
+    };
+    let mut batch_messages = Vec::new();
+    if let Some(arr) = batch_snapshot.get("messages").and_then(|v| v.as_array()) {
+        for item in arr.iter().take(30) {
+            batch_messages.push(json!({
+                "type": pick_str(item, "type", 24),
+                "title": pick_str(item, "title", 160),
+                "body": pick_str(item, "body", 600),
+                "deviceName": pick_str(item, "deviceName", 80),
+                "timeMs": pick_num(item, "timeMs"),
+                "read": pick_bool(item, "read"),
+                "critical": pick_bool(item, "critical"),
+            }));
+        }
+    }
+    let mut batch_timers = Vec::new();
+    if let Some(arr) = batch_snapshot.get("cloudTimers").and_then(|v| v.as_array()) {
+        for item in arr.iter().take(60) {
+            batch_timers.push(json!({
+                "deviceName": pick_str(item, "deviceName", 80),
+                "alias": pick_str(item, "alias", 80),
+                "time": pick_str(item, "time", 8),
+                "date": pick_str(item, "date", 12),
+                "loops": pick_str(item, "loops", 8),
+                "enable": pick_bool(item, "enable"),
+                "action": pick_str(item, "action", 16),
+            }));
+        }
+    }
+    let empty_obj = json!({});
+    let dnd = batch_snapshot.get("dnd").unwrap_or(&empty_obj);
+    let quota = batch_snapshot.get("quota").unwrap_or(&empty_obj);
+    let away = batch_snapshot.get("away").unwrap_or(&empty_obj);
+    let webhooks = batch_snapshot.get("webhooks").unwrap_or(&empty_obj);
+    let batch = if batch_snapshot.is_null() {
+        Value::Null
+    } else {
+        json!({
+            "updatedAtMs": pick_num(&batch_snapshot, "updatedAtMs"),
+            "unread": pick_num(&batch_snapshot, "unread"),
+            "dnd": {
+                "enabled": pick_bool(dnd, "enabled"),
+                "start": pick_str(dnd, "start", 8),
+                "end": pick_str(dnd, "end", 8),
+                "activeNow": pick_bool(dnd, "activeNow"),
+                "criticalBypass": pick_bool(dnd, "criticalBypass"),
+            },
+            "quota": {
+                "month": pick_str(quota, "month", 12),
+                "used": pick_num(quota, "used"),
+                "limit": pick_num(quota, "limit"),
+                "percent": pick_num(quota, "percent"),
+                "projected": pick_num(quota, "projected"),
+                "status": pick_str(quota, "status", 80),
+                "lastCallMs": pick_num(quota, "lastCallMs"),
+            },
+            "away": {
+                "enabled": pick_bool(away, "enabled"),
+                "thresholdW": pick_num(away, "thresholdW"),
+                "sustainedMin": pick_num(away, "sustainedMin"),
+            },
+            "webhooks": {
+                "discordEnabled": pick_bool(webhooks, "discordEnabled"),
+                "telegramEnabled": pick_bool(webhooks, "telegramEnabled"),
+            },
+            "messages": batch_messages,
+            "cloudTimers": batch_timers,
+        })
+    };
+    if let Some(u) = batch.get("updatedAtMs").and_then(|v| v.as_u64()) {
+        synced_at = synced_at.max(u);
+    }
+
     Ok(json!({
+        "partial": !recent_days.is_empty(),
         "syncedAtMs": if synced_at > 0 { json!(synced_at) } else { Value::Null },
         "settings": settings,
         "devices": out_devices,
+        "batch": batch,
     }))
 }
 
@@ -701,8 +996,11 @@ async fn fetch_dashboard(state: State<'_, AppState>) -> Result<Value, String> {
 // - A fonte é fixa no Rust: última release pública de
 //   niscofer/tomadasmart-releases. A UI nunca fornece URL de download.
 // - Só versão estritamente maior é oferecida (sem downgrade).
-// - O instalador NSIS e o SHA256SUMS-windows.txt precisam ser assets da
-//   MESMA release, com nomes/URLs/tamanhos exatos conferidos.
+// - O asset da plataforma e o seu SHA256SUMS precisam ser assets da
+//   MESMA release, com nomes/URLs/tamanhos exatos conferidos. Windows:
+//   TomadaSmart-Windows-vX.Y-setup.exe + SHA256SUMS-windows.txt. Linux:
+//   TomadaSmart-Linux-vX.Y.AppImage + SHA256SUMS-linux.txt — o Linux
+//   NUNCA recebe/oferece o instalador Windows, e vice-versa.
 // - Antes de abrir o instalador, o arquivo baixado é conferido por
 //   tamanho e SHA-256. Isso prova integridade contra corrupção/troca do
 //   asset isolado; NÃO é assinatura Authenticode nem a assinatura
@@ -715,7 +1013,10 @@ async fn fetch_dashboard(state: State<'_, AppState>) -> Result<Value, String> {
 
 const UPDATE_API_URL: &str =
     "https://api.github.com/repos/niscofer/tomadasmart-releases/releases/latest";
-const UPDATE_MAX_INSTALLER_BYTES: u64 = 100 * 1024 * 1024;
+// Teto anti-download-gigante. 200 MB porque o AppImage Linux empacota
+// o WebKitGTK junto e passa fácil dos 100 MB do instalador Windows;
+// o teto continua existindo e o tamanho exato do asset é conferido.
+const UPDATE_MAX_INSTALLER_BYTES: u64 = 200 * 1024 * 1024;
 const UPDATE_MAX_CHECKSUM_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -785,6 +1086,25 @@ fn release_asset<'a>(latest: &'a Value, name: &str) -> Option<&'a Value> {
         .find(|asset| asset.get("name").and_then(Value::as_str) == Some(name))
 }
 
+/// Nome do asset instalável e do arquivo de SHA-256 DESTA plataforma.
+/// Fora de Windows/Linux não há update interno (erro honesto, sem
+/// oferecer asset de outra plataforma).
+fn update_asset_names(tag: &str) -> Option<(String, &'static str)> {
+    if cfg!(target_os = "windows") {
+        Some((
+            format!("TomadaSmart-Windows-{tag}-setup.exe"),
+            "SHA256SUMS-windows.txt",
+        ))
+    } else if cfg!(target_os = "linux") {
+        Some((
+            format!("TomadaSmart-Linux-{tag}.AppImage"),
+            "SHA256SUMS-linux.txt",
+        ))
+    } else {
+        None
+    }
+}
+
 fn parse_pending_update(latest: &Value) -> Result<Option<PendingUpdate>, String> {
     if latest.get("draft").and_then(Value::as_bool) == Some(true)
         || latest.get("prerelease").and_then(Value::as_bool) == Some(true)
@@ -811,16 +1131,17 @@ fn parse_pending_update(latest: &Value) -> Result<Option<PendingUpdate>, String>
         ));
     }
 
-    let installer_name = format!("TomadaSmart-Windows-{tag}-setup.exe");
+    let (installer_name, checksum_name) = update_asset_names(tag).ok_or_else(|| {
+        format!("a atualização dentro do app não existe para {PLATFORM_LABEL}; baixe pela página da release")
+    })?;
     let installer = release_asset(latest, &installer_name).ok_or_else(|| {
         format!(
-            "a v{version} já saiu, mas o instalador Windows ainda não está anexado à mesma release"
+            "a v{version} já saiu, mas o pacote {PLATFORM_LABEL} ({installer_name}) ainda não está anexado à mesma release"
         )
     })?;
-    let checksum_name = "SHA256SUMS-windows.txt";
     let checksum = release_asset(latest, checksum_name).ok_or_else(|| {
         format!(
-            "a v{version} já saiu, mas o arquivo de SHA-256 do Windows ainda não está anexado à mesma release"
+            "a v{version} já saiu, mas o arquivo de SHA-256 do {PLATFORM_LABEL} ainda não está anexado à mesma release"
         )
     })?;
 
@@ -1003,9 +1324,11 @@ async fn check_update(state: State<'_, AppState>) -> Result<Value, String> {
                 "publishedAt": update.published_at,
                 "sizeBytes": update.installer_size,
                 "url": update.release_url,
+                "platform": PLATFORM_LABEL,
+                "assetName": update.installer_name,
                 "message": format!(
-                    "Nova versão v{} disponível — Android e Windows juntos, com as mesmas notas. Confira as novidades e confirme para baixar e instalar aqui pelo app.",
-                    update.version
+                    "Nova versão v{} disponível — Android, Windows e Linux juntos, com as mesmas notas. Confira as novidades e confirme para baixar e instalar aqui pelo app (pacote {PLATFORM_LABEL}: {}).",
+                    update.version, update.installer_name
                 ),
             });
             *state
@@ -1027,6 +1350,8 @@ async fn check_update(state: State<'_, AppState>) -> Result<Value, String> {
                 "publishedAt": "",
                 "sizeBytes": 0,
                 "url": RELEASES_URL,
+                "platform": PLATFORM_LABEL,
+                "assetName": "",
                 "message": format!(
                     "Nenhuma versão maior que a instalada v{current} foi encontrada na release oficial."
                 ),
@@ -1040,7 +1365,11 @@ fn update_http() -> Result<reqwest::Client, String> {
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(600))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("TomadaSmart-Windows/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!(
+            "TomadaSmart-{}/{}",
+            PLATFORM_LABEL,
+            env!("CARGO_PKG_VERSION")
+        ))
         .build()
         .map_err(|e| e.to_string())
 }
@@ -1143,13 +1472,15 @@ async fn install_pending_update(
     expected_version: String,
     on_progress: tauri::ipc::Channel<UpdateProgress>,
 ) -> Result<Value, String> {
-    #[cfg(not(target_os = "windows"))]
-    {
+    // Download + conferência (tamanho/SHA-256/digest da API) são os
+    // mesmos no Windows e no Linux; só o passo final muda (abrir o
+    // NSIS × trocar o AppImage). Fora dessas plataformas, nem começa.
+    if update_asset_names("v0.0").is_none() {
         let _ = (&app, state, &expected_version, &on_progress);
-        return Err("a instalação dentro do app só roda no Windows".into());
+        return Err(format!(
+            "a instalação dentro do app não existe para {PLATFORM_LABEL}; baixe pela página da release"
+        ));
     }
-
-    #[cfg(target_os = "windows")]
     {
         let expected = state
             .pending_update
@@ -1191,7 +1522,7 @@ async fn install_pending_update(
             return Err("arquivo de SHA-256 diferente do digest da API; nada foi instalado".into());
         }
         let expected_hash = parse_sha256sums(&checksum_text, &expected.installer_name)
-            .ok_or("não achei o SHA-256 do instalador Windows na release")?;
+            .ok_or("não achei o SHA-256 do pacote desta plataforma na release")?;
         if expected_hash != expected.installer_digest {
             return Err(
                 "SHA-256 publicado não bate com o digest do instalador na API; nada foi instalado"
@@ -1206,6 +1537,14 @@ async fn install_pending_update(
         ));
         std::fs::create_dir(&update_dir)
             .map_err(|e| format!("não consegui preparar a pasta temporária: {e}"))?;
+        // /tmp é compartilhado no Linux: pasta só do dono entre o
+        // download, a conferência e a instalação.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ =
+                std::fs::set_permissions(&update_dir, std::fs::Permissions::from_mode(0o700));
+        }
         let installer_path = update_dir.join(&expected.installer_name);
         let cleanup = |path: &std::path::Path| {
             let _ = std::fs::remove_file(path);
@@ -1319,12 +1658,13 @@ async fn install_pending_update(
             expected.installer_size,
             expected.installer_size,
         );
-        std::process::Command::new(&installer_path)
-            .spawn()
-            .map_err(|e| format!("não consegui abrir o instalador conferido: {e}"))?;
+        let message = install_verified_package(&installer_path, &expected)?;
+        cleanup(&installer_path);
 
-        // O NSIS precisa substituir os arquivos do app: fecha esta
-        // instância logo depois de abrir o instalador confirmado.
+        // Fecha esta instância: no Windows o NSIS substitui os
+        // arquivos; no Linux o AppImage já foi trocado (ou salvo em
+        // Downloads) e reabrir pega a versão nova sem brigar com a
+        // instância única.
         let app_to_close = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(900));
@@ -1332,21 +1672,164 @@ async fn install_pending_update(
         });
 
         Ok(json!({
-            "message": format!(
-                "Instalador da v{} conferido por SHA-256 e aberto. Este app vai fechar para a instalação continuar.",
-                expected.version
-            ),
+            "message": message,
             "version": expected.version,
         }))
     }
-
-    #[cfg(not(target_os = "windows"))]
-    unreachable!("retorno antecipado fora do Windows")
 }
 
-struct InstallingGuard<'a>(&'a AtomicBool);
+/// Passo final, já com o pacote conferido por tamanho e SHA-256.
+#[cfg(target_os = "windows")]
+fn install_verified_package(
+    installer_path: &std::path::Path,
+    expected: &PendingUpdate,
+) -> Result<String, String> {
+    std::process::Command::new(installer_path)
+        .spawn()
+        .map_err(|e| format!("não consegui abrir o instalador conferido: {e}"))?;
+    Ok(format!(
+        "Instalador da v{} conferido por SHA-256 e aberto. Este app vai fechar para a instalação continuar.",
+        expected.version
+    ))
+}
 
-impl Drop for InstallingGuard<'_> {
+/// Linux: se o app está rodando como AppImage ($APPIMAGE), troca o
+/// arquivo atual pelo novo conferido (rename na mesma pasta; o
+/// AppImage em execução segue no inode antigo até fechar). Se foi
+/// instalado via .deb (ou a pasta não é gravável), salva o AppImage
+/// conferido em ~/Downloads e diz isso na tela — nada de fingir que
+/// atualizou o pacote do sistema.
+///
+/// Sherlock: a cópia final é escrita com create_new (nunca segue
+/// symlink plantado no caminho), sincronizada e RE-conferida por
+/// tamanho e SHA-256 no destino antes do rename. O que entra no
+/// lugar do AppImage atual é exatamente o arquivo conferido, não
+/// uma cópia não verificada dele.
+#[cfg(target_os = "linux")]
+fn install_verified_package(
+    installer_path: &std::path::Path,
+    expected: &PendingUpdate,
+) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Escreve `staging` (que não pode existir) a partir do pacote já
+    // conferido, deixa executável e re-hasheia o destino.
+    fn write_verified_staging(
+        installer_path: &std::path::Path,
+        staging: &std::path::Path,
+        expected: &PendingUpdate,
+    ) -> Result<(), String> {
+        let mut src = std::fs::File::open(installer_path).map_err(|e| e.to_string())?;
+        let mut dst = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(staging)
+            .map_err(|e| e.to_string())?;
+        let copied = std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
+        dst.sync_all().map_err(|e| e.to_string())?;
+        drop(dst);
+        if copied != expected.installer_size {
+            let _ = std::fs::remove_file(staging);
+            return Err("cópia do AppImage com tamanho diferente do conferido".into());
+        }
+        std::fs::set_permissions(staging, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        let on_disk = std::fs::read(staging).map_err(|e| e.to_string())?;
+        if on_disk.len() as u64 != expected.installer_size
+            || format!("{:x}", Sha256::digest(&on_disk)) != expected.installer_digest
+        {
+            let _ = std::fs::remove_file(staging);
+            return Err("AppImage copiado diferente do conferido; nada foi instalado".into());
+        }
+        Ok(())
+    }
+
+    fn is_appimage_name(path: &std::path::Path) -> bool {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("appimage"))
+            .unwrap_or(false)
+    }
+
+    let mut replace_error = String::new();
+    if let Ok(current) = std::env::var("APPIMAGE") {
+        let current = std::path::PathBuf::from(current);
+        // $APPIMAGE vem do runtime do AppImage, mas só trocamos um
+        // arquivo .AppImage de verdade (symlink resolve para o alvo,
+        // que é quem é substituído; o link continua valendo).
+        let target = std::fs::canonicalize(&current)
+            .ok()
+            .filter(|t| t.is_file() && (is_appimage_name(t) || is_appimage_name(&current)));
+        if let Some(target) = target {
+            if let Some(dir) = target.parent() {
+                let staging = dir.join(format!(
+                    ".TomadaSmart-update-{}.AppImage.tmp",
+                    random_urlsafe(9)?
+                ));
+                let replaced = write_verified_staging(installer_path, &staging, expected)
+                    .and_then(|()| {
+                        std::fs::rename(&staging, &target).map_err(|e| e.to_string())
+                    });
+                match replaced {
+                    Ok(()) => {
+                        return Ok(format!(
+                            "AppImage da v{} conferido por SHA-256 e instalado no lugar do atual ({}). Este app vai fechar; abra de novo para usar a versão nova.",
+                            expected.version,
+                            target.display()
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&staging);
+                        replace_error = e;
+                    }
+                }
+            }
+        }
+    }
+    let home = std::env::var("HOME").map_err(|_| "pasta do usuário (HOME) não encontrada")?;
+    let downloads = std::path::PathBuf::from(home).join("Downloads");
+    std::fs::create_dir_all(&downloads)
+        .map_err(|e| format!("não consegui preparar {}: {e}", downloads.display()))?;
+    let dest = downloads.join(&expected.installer_name);
+    // Staging aleatório + rename: um symlink plantado em `dest` é
+    // substituído como link, nunca seguido até o alvo.
+    let staging = downloads.join(format!(
+        ".TomadaSmart-update-{}.AppImage.tmp",
+        random_urlsafe(9)?
+    ));
+    write_verified_staging(installer_path, &staging, expected).map_err(|e| {
+        format!("não consegui salvar o AppImage conferido em {}: {e}", dest.display())
+    })?;
+    std::fs::rename(&staging, &dest).map_err(|e| {
+        let _ = std::fs::remove_file(&staging);
+        format!("não consegui salvar o AppImage conferido em {}: {e}", dest.display())
+    })?;
+    let reason = if replace_error.is_empty() {
+        String::new()
+    } else {
+        format!(" Não consegui trocar o AppImage atual ({replace_error}).")
+    };
+    Ok(format!(
+        "AppImage da v{} conferido por SHA-256 e salvo em {}.{} Este app vai fechar; abra esse arquivo para usar a versão nova. (Instalação via .deb não é atualizada por aqui: baixe o .deb novo na página da release.)",
+        expected.version,
+        dest.display(),
+        reason
+    ))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn install_verified_package(
+    _installer_path: &std::path::Path,
+    _expected: &PendingUpdate,
+) -> Result<String, String> {
+    Err(format!(
+        "a instalação dentro do app não existe para {PLATFORM_LABEL}"
+    ))
+}
+
+struct BusyGuard<'a>(&'a AtomicBool);
+
+impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
@@ -1366,7 +1849,7 @@ async fn install_update(
     {
         return Err("já há uma atualização em andamento".into());
     }
-    let _guard = InstallingGuard(&state.update_installing);
+    let _guard = BusyGuard(&state.update_installing);
     install_pending_update(app, &state, expected_version, on_progress).await
 }
 
@@ -1426,11 +1909,9 @@ mod update_tests {
     #[test]
     fn checksum_parser_requires_exact_asset() {
         let hash = "a".repeat(64);
-        let text = format!("{hash}  TomadaSmart-Windows-v3.1-setup.exe\n");
-        assert_eq!(
-            parse_sha256sums(&text, "TomadaSmart-Windows-v3.1-setup.exe"),
-            Some(hash)
-        );
+        let (name, _) = update_asset_names("v3.1").expect("plataforma com update");
+        let text = format!("{hash}  {name}\n");
+        assert_eq!(parse_sha256sums(&text, &name), Some(hash));
         assert_eq!(
             parse_sha256sums(&text, "outro.exe"),
             None
@@ -1444,6 +1925,8 @@ mod update_tests {
 
     fn release_fixture(tag: &str, installer_url: &str, installer_size: u64) -> Value {
         let hash = "a".repeat(64);
+        let (installer_name, checksum_name) =
+            update_asset_names(tag).expect("plataforma com update");
         json!({
             "tag_name": tag,
             "draft": false,
@@ -1456,15 +1939,15 @@ mod update_tests {
             "assets": [
                 {
                     "id": 10,
-                    "name": format!("TomadaSmart-Windows-{tag}-setup.exe"),
+                    "name": installer_name,
                     "browser_download_url": installer_url,
                     "size": installer_size,
                     "digest": format!("sha256:{hash}")
                 },
                 {
                     "id": 11,
-                    "name": "SHA256SUMS-windows.txt",
-                    "browser_download_url": expected_asset_url(tag, "SHA256SUMS-windows.txt"),
+                    "name": checksum_name,
+                    "browser_download_url": expected_asset_url(tag, checksum_name),
                     "size": 100,
                     "digest": format!("sha256:{}", "b".repeat(64))
                 }
@@ -1475,24 +1958,39 @@ mod update_tests {
     #[test]
     fn pending_update_requires_official_assets() {
         let tag = "v99.0";
-        let good_url = expected_asset_url(
-            tag,
-            "TomadaSmart-Windows-v99.0-setup.exe",
-        );
+        let (installer_name, _) = update_asset_names(tag).expect("plataforma com update");
+        let good_url = expected_asset_url(tag, &installer_name);
         let good = release_fixture(tag, &good_url, 1234);
         assert!(parse_pending_update(&good).unwrap().is_some());
 
-        let bad_url = release_fixture(tag, "https://example.com/setup.exe", 1234);
+        let bad_url = release_fixture(tag, "https://example.com/pacote", 1234);
         assert!(parse_pending_update(&bad_url).is_err());
 
         let too_big = release_fixture(tag, &good_url, UPDATE_MAX_INSTALLER_BYTES + 1);
         assert!(parse_pending_update(&too_big).is_err());
 
-        let downgrade = release_fixture("v2.0", &expected_asset_url(
-            "v2.0",
-            "TomadaSmart-Windows-v2.0-setup.exe",
-        ), 1234);
+        let (old_name, _) = update_asset_names("v2.0").expect("plataforma com update");
+        let downgrade =
+            release_fixture("v2.0", &expected_asset_url("v2.0", &old_name), 1234);
         assert!(parse_pending_update(&downgrade).unwrap().is_none());
+    }
+
+    #[test]
+    fn other_platform_asset_is_not_offered() {
+        // Release só com o pacote da OUTRA plataforma: recusar, nunca
+        // oferecer instalador Windows no Linux (nem o contrário).
+        let tag = "v99.0";
+        let (mine, _) = update_asset_names(tag).expect("plataforma com update");
+        let other = if mine.ends_with(".exe") {
+            format!("TomadaSmart-Linux-{tag}.AppImage")
+        } else {
+            format!("TomadaSmart-Windows-{tag}-setup.exe")
+        };
+        let fixture = release_fixture(tag, &expected_asset_url(tag, &other), 1234);
+        // Troca o nome do asset pelo da outra plataforma:
+        let mut fixture = fixture;
+        fixture["assets"][0]["name"] = json!(other);
+        assert!(parse_pending_update(&fixture).is_err());
     }
 
     #[test]
@@ -1531,7 +2029,7 @@ fn open_external(app: AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-// ---------- Windows: bandeja / iniciar com o sistema ----------
+// ---------- bandeja / iniciar com o sistema (Windows e Linux) ----------
 
 #[tauri::command]
 fn get_autostart(app: AppHandle) -> Result<bool, String> {
@@ -1562,7 +2060,28 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// Sem core dump: um crash não pode gravar em disco a memória com
+/// chaves do cofre desbloqueado, senha ou refresh token. No Linux,
+/// RLIMIT_CORE=0 não basta quando o core_pattern é um pipe
+/// (systemd-coredump); PR_SET_DUMPABLE=0 fecha essa porta também.
+#[cfg(unix)]
+fn harden_process() {
+    unsafe {
+        let no_core = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        libc::setrlimit(libc::RLIMIT_CORE, &no_core);
+        #[cfg(target_os = "linux")]
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+}
+
+#[cfg(not(unix))]
+fn harden_process() {}
+
 pub fn run() {
+    harden_process();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
@@ -1595,6 +2114,15 @@ pub fn run() {
         ])
         .setup(|app| {
             cleanup_old_update_dirs();
+            // Auto-lock do cofre garantido no Rust: a cada minuto,
+            // mesmo com a janela oculta/minimizada ou o timer da UI
+            // estrangulado pelo WebKitGTK, cofre vencido (30 min) é
+            // bloqueado e zerado. Não depende do frontend.
+            let lock_handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(60));
+                lock_handle.state::<AppState>().vault.is_unlocked_fresh();
+            });
             let show = MenuItem::with_id(app, "show", "Abrir o TomadaSmart", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &quit])?;
@@ -1620,7 +2148,12 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
-            tray.build(app)?;
+            // Bandeja é conveniência: no Linux ela depende de
+            // libayatana-appindicator/ambiente com indicador; sem
+            // isso o app abre normal, só sem ícone na bandeja.
+            if let Err(e) = tray.build(app) {
+                eprintln!("TomadaSmart: bandeja indisponível neste ambiente: {e}");
+            }
             if std::env::args().any(|a| a == "--minimized") {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
@@ -1638,5 +2171,5 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("erro ao iniciar o TomadaSmart para Windows");
+        .expect("erro ao iniciar o TomadaSmart");
 }
