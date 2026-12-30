@@ -200,8 +200,10 @@ fn decrypt_vault(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if access_id.is_empty() || access_secret.is_empty()
-        || access_id.len() > 200 || access_secret.len() > 200
+    if access_id.is_empty()
+        || access_secret.is_empty()
+        || access_id.len() > 200
+        || access_secret.len() > 200
     {
         return Err("cofre sem chaves completas; crie de novo no celular".into());
     }
@@ -223,9 +225,7 @@ fn decrypt_vault(
                 .take(6)
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            if hash != expected
-                || devices.iter().any(|d: &VaultDevice| d.hash == hash)
-            {
+            if hash != expected || devices.iter().any(|d: &VaultDevice| d.hash == hash) {
                 return Err("cofre com tomada inconsistente; crie de novo no celular".into());
             }
             devices.push(VaultDevice {
@@ -368,10 +368,7 @@ async fn vault_unlock_checked(
     result
 }
 
-async fn vault_unlock_inner(
-    state: &AppState,
-    password: &str,
-) -> Result<Value, String> {
+async fn vault_unlock_inner(state: &AppState, password: &str) -> Result<Value, String> {
     let (uid, token) = ensure_id_token(&state).await?;
     let url = format!("{}/vault/keys", firestore_base(&uid));
     let doc = get_json(&url, Some(&token))
@@ -451,11 +448,7 @@ fn tuya_sign(
     path: &str,
     secret: &str,
 ) -> String {
-    let string_to_sign = format!(
-        "{method}\n{}\n\n{}",
-        sha256_hex(body),
-        canonical_path(path)
-    );
+    let string_to_sign = format!("{method}\n{}\n\n{}", sha256_hex(body), canonical_path(path));
     let data = format!("{client_id}{token}{t}{string_to_sign}");
     hmac_sha256(secret.as_bytes(), data.as_bytes())
         .iter()
@@ -513,7 +506,10 @@ async fn ensure_tuya_token(vault: &mut UnlockedVault) -> Result<String, TuyaErro
         .unwrap_or("")
         .to_string();
     if token.is_empty() {
-        return Err(TuyaError { code: 0, msg: "Tuya não devolveu token".into() });
+        return Err(TuyaError {
+            code: 0,
+            msg: "Tuya não devolveu token".into(),
+        });
     }
     let expire_sec = json
         .pointer("/result/expire_time")
@@ -544,7 +540,10 @@ async fn tuya_request_once(
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|e| TuyaError { code: 0, msg: e.to_string() })?;
+        .map_err(|e| TuyaError {
+            code: 0,
+            msg: e.to_string(),
+        })?;
     let url = format!("{}{}", tuya_base(&vault.region), canonical_path(path));
     let mut req = match method {
         "POST" => client.post(&url),
@@ -595,7 +594,9 @@ fn find_device<'a>(vault: &'a UnlockedVault, hash: &str) -> Result<&'a VaultDevi
 // token Tuya renovado. A cópia é apagada (wipe) depois do uso.
 fn clone_unlocked(state: &AppState) -> Result<UnlockedVault, String> {
     let slot = state.vault.unlocked.lock().map_err(|_| "cofre ocupado")?;
-    slot.as_ref().cloned().ok_or_else(|| "cofre bloqueado".to_string())
+    slot.as_ref()
+        .cloned()
+        .ok_or_else(|| "cofre bloqueado".to_string())
 }
 
 fn store_tuya_token(state: &AppState, vault: &UnlockedVault) {
@@ -608,10 +609,7 @@ fn store_tuya_token(state: &AppState, vault: &UnlockedVault) {
     }
 }
 
-async fn read_plug_state(
-    vault: &mut UnlockedVault,
-    device_id: &str,
-) -> Result<Value, TuyaError> {
+async fn read_plug_state(vault: &mut UnlockedVault, device_id: &str) -> Result<Value, TuyaError> {
     // Online é consultivo (pode atrasar após o Wi-Fi voltar); quem
     // decide é o status/comando, igual ao Android.
     let detail = tuya_request(
@@ -764,7 +762,10 @@ pub async fn plug_command(
             // segredo velho nem queimar tentativas do rate limit.
             state.vault.lock();
             hello_forget();
-            return Err("cofre foi atualizado no celular; desbloqueie de novo com a senha atual".to_string());
+            return Err(
+                "cofre foi atualizado no celular; desbloqueie de novo com a senha atual"
+                    .to_string(),
+            );
         }
         Ok::<(), String>(())
     }
@@ -830,7 +831,10 @@ async fn plug_command_body(
     )
     .await
     {
-        if let Some(arr) = functions.pointer("/result/functions").and_then(|v| v.as_array()) {
+        if let Some(arr) = functions
+            .pointer("/result/functions")
+            .and_then(|v| v.as_array())
+        {
             let codes: Vec<String> = arr
                 .iter()
                 .filter_map(|f| f.get("code").and_then(|v| v.as_str()).map(String::from))
@@ -847,7 +851,9 @@ async fn plug_command_body(
     }
     if switch_code.is_empty() {
         ledger(app, hash, "failed", target, "sem DP de interruptor");
-        return Err("não achei o interruptor desta tomada nas functions da Tuya. Nada foi enviado.".into());
+        return Err(
+            "não achei o interruptor desta tomada nas functions da Tuya. Nada foi enviado.".into(),
+        );
     }
     let body = json!({"commands": [{"code": switch_code, "value": on}]}).to_string();
     ledger(app, hash, "sent", target, &switch_code);
@@ -915,9 +921,9 @@ const HELLO_KEYRING_USER: &str = "vault-password-hello";
 fn hello_save_password(password: &str) -> Result<(), String> {
     let entry = keyring::Entry::new(crate::KEYRING_SERVICE, HELLO_KEYRING_USER)
         .map_err(|e| format!("{} indisponível: {e}", crate::KEYRING_LABEL))?;
-    entry.set_password(password).map_err(|e| {
-        format!("não consegui guardar no {}: {e}", crate::KEYRING_LABEL)
-    })
+    entry
+        .set_password(password)
+        .map_err(|e| format!("não consegui guardar no {}: {e}", crate::KEYRING_LABEL))
 }
 
 fn hello_saved_password() -> Option<String> {
@@ -931,13 +937,11 @@ fn hello_saved_password() -> Option<String> {
 fn hello_verify(hwnd_isize: isize) -> Result<(), String> {
     use windows::core::{factory, HSTRING};
     use windows::Security::Credentials::UI::{
-        UserConsentVerificationResult, UserConsentVerifier,
-        UserConsentVerifierAvailability,
+        UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::WinRT::{
-        IUserConsentVerifierInterop, RoInitialize, RoUninitialize,
-        RO_INIT_MULTITHREADED,
+        IUserConsentVerifierInterop, RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED,
     };
     use windows_future::IAsyncOperation;
 
@@ -1037,7 +1041,6 @@ pub(crate) fn hello_forget() {
 pub fn vault_hello_disable() {
     hello_forget();
 }
-
 
 #[cfg(test)]
 mod tests {
