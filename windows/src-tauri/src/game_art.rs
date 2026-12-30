@@ -523,9 +523,7 @@ pub fn validate_sgdb_key(raw: &str) -> Result<String, String> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~' | '+' | '/' | '='))
     {
-        return Err(
-            "a chave do SteamGridDB tem caracteres estranhos — cole só a chave".into(),
-        );
+        return Err("a chave do SteamGridDB tem caracteres estranhos — cole só a chave".into());
     }
     Ok(key.to_string())
 }
@@ -899,11 +897,7 @@ impl GameArtState {
         self.pending_work_limited(sgdb_available, usize::MAX)
     }
 
-    pub fn pending_work_limited(
-        &self,
-        sgdb_available: bool,
-        limit: usize,
-    ) -> Vec<ArtWork> {
+    pub fn pending_work_limited(&self, sgdb_available: bool, limit: usize) -> Vec<ArtWork> {
         if !self.is_enabled() {
             return Vec::new();
         }
@@ -1030,9 +1024,9 @@ impl GameArtState {
     /// correção da chave nunca re-tentava: 30 dias sem foto.)
     pub fn invalidate_none_without_sgdb(&self) {
         if let Ok(mut inner) = self.inner.lock() {
-            inner.entries.retain(|_, e| {
-                !(e.status == "none" && (!e.tried_sgdb || e.sgdb_rejected))
-            });
+            inner
+                .entries
+                .retain(|_, e| !(e.status == "none" && (!e.tried_sgdb || e.sgdb_rejected)));
             self.persist(&inner);
         }
     }
@@ -1172,8 +1166,7 @@ pub fn valid_thumb_b64(b64: &str) -> bool {
     {
         return false;
     }
-    let Ok(reader) =
-        image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()
+    let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()
     else {
         return false;
     };
