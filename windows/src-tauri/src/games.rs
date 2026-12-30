@@ -38,6 +38,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const SNAPSHOT_JSON: &str = include_str!("../data/games-snapshot.json");
 pub const POLL_IDLE_SECS: u64 = 60;
 pub const POLL_ACTIVE_SECS: u64 = 30;
+/// Mudança aguardando a 2ª varredura confirma rápido: esperar
+/// 30 s fazia o jogo "não aparecer" por até ~90 s (60 idle + 30).
+pub const POLL_CONFIRM_SECS: u64 = 10;
 /// Mudança (começou/terminou/trocou) só confirma com 2 varreduras
 /// seguidas iguais: splash de launcher e reinício rápido de helper
 /// não viram sessão. Início/fim registrados são a 1ª varredura da
@@ -119,6 +122,125 @@ fn is_generic(basename: &str) -> bool {
     GENERIC.contains(&basename)
 }
 
+/// Sufixos/prefixos de variante que NÃO mudam qual é o jogo:
+/// trial/demo de loja, shipping da Unreal, arquitetura, launcher
+/// e repack. Lista curada e fechada — sufixo fora dela não casa
+/// tolerante (vira sugestão de jogo personalizado, nunca chute).
+/// "remastered/definitive/complete" ficam FORA de propósito:
+/// podem ser outro lançamento com etiqueta própria.
+const VARIANT_SUFFIXES: &[&str] = &[
+    "win64shipping",
+    "win32shipping",
+    "shipping",
+    "win64",
+    "win32",
+    "x64",
+    "x86",
+    "trial",
+    "demo",
+    "beta",
+    "alpha",
+    "launcher",
+    "repack",
+    "cracked",
+    "crack",
+    "goldberg",
+    "steam",
+    "epic",
+    "gog",
+    "origin",
+    "eaapp",
+    "ubisoft",
+    "gamepass",
+    "pc",
+];
+const VARIANT_PREFIXES: &[&str] = &["play", "launch", "start"];
+
+/// Forma canônica p/ casamento tolerante: só letras/dígitos,
+/// sem extensão e sem sufixo/prefixo de variante conhecido.
+/// `SplitFiction_Trial.exe`, `split-fiction-win64-shipping.exe`
+/// e `PlaySplitFiction.exe` viram todos `splitfiction`.
+/// Genérico continua genérico: `game_trial.exe` -> `game`.
+pub fn canonical_stem(raw: &str) -> String {
+    let normalized = normalize_path(raw);
+    let base = basename_of(&normalized);
+    let stem = base.strip_suffix(".exe").unwrap_or(base);
+    let mut canon: String = stem.chars().filter(|c| c.is_alphanumeric()).collect();
+    loop {
+        let mut changed = false;
+        for suffix in VARIANT_SUFFIXES {
+            // Exige sobra com tamanho de nome de jogo: tirar
+            // "pc" de "pc.exe" ou "demo" de "demo.exe" não cria
+            // identidade nenhuma.
+            if canon.len() >= suffix.len() + 4 && canon.ends_with(suffix) {
+                canon.truncate(canon.len() - suffix.len());
+                changed = true;
+            }
+        }
+        for prefix in VARIANT_PREFIXES {
+            if canon.len() >= prefix.len() + 4 && canon.starts_with(prefix) {
+                canon = canon[prefix.len()..].to_string();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    canon
+}
+
+/// Nome do jogo na mesma forma canônica (pasta/título):
+/// "Split Fiction" -> "splitfiction", "Back 4 Blood" ->
+/// "back4blood". Sem tirar sufixo: nome é nome.
+pub fn canonical_name(raw: &str) -> String {
+    raw.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn canonical_is_specific(canon: &str) -> bool {
+    canon.len() >= 5
+        && !canon.bytes().all(|b| b.is_ascii_digit())
+        && !is_generic(&format!("{canon}.exe"))
+        && !GENERIC.contains(&canon)
+}
+
+/// Jogo personalizado do dono: regra local nome + executável.
+/// Cobre o que a lista não conhece (repack renomeado, jogo fora
+/// do snapshot). Fica só neste computador — sincronizar o nome
+/// do executável não ajuda o celular e expõe hábito local;
+/// a sessão etiquetada sobe como qualquer outra (nome+início/fim).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomGame {
+    pub name: String,
+    pub exe: String,
+}
+
+pub fn validate_custom_game(name: &str, exe: &str) -> Result<CustomGame, String> {
+    let name = name.trim();
+    // 120: a sugestão de 1 toque usa o nome do snapshot, e há
+    // jogo com 85 caracteres lá — recusar quebrava justamente a
+    // confirmação que a tela ofereceu.
+    if name.is_empty() || name.chars().count() > 120 {
+        return Err("nome do jogo vazio ou longo demais".into());
+    }
+    let exe = basename_of(&normalize_path(exe.trim())).to_string();
+    if exe.is_empty() || exe.len() > 120 || exe.contains('/') {
+        return Err("executável inválido".into());
+    }
+    // Genérico como regra manual etiquetaria qualquer programa
+    // com esse arquivo: recusar é proteger o dono do próprio erro.
+    if is_generic(&exe) {
+        return Err("esse executável é genérico demais (game.exe, launcher.exe...) e casaria com qualquer programa".into());
+    }
+    Ok(CustomGame {
+        name: name.to_string(),
+        exe,
+    })
+}
+
 /// Pastas que não identificam jogo nenhum. Entrada genérica só com
 /// pastas assim (`windows/game.exe`, `bin/nw.exe`) é contexto fraco
 /// demais: qualquer instalação casa. Genérico exige pelo menos uma
@@ -191,6 +313,10 @@ pub struct Index {
     /// uma cópia do nome por executável (RAM na bandeja).
     names: Vec<String>,
     by_basename: HashMap<String, Vec<(u32, String)>>,
+    /// Forma canônica do executável -> jogos (variante tolerante).
+    by_canonical: HashMap<String, Vec<u32>>,
+    /// Forma canônica do NOME do jogo -> jogos (pasta/título).
+    by_name_canonical: HashMap<String, Vec<u32>>,
 }
 
 struct SnapshotFile {
@@ -303,6 +429,8 @@ impl Index {
         // pico de RAM menor ao montar o índice.
         let snapshot: SnapshotFile = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let mut by_basename: HashMap<String, Vec<(u32, String)>> = HashMap::new();
+        let mut by_canonical: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut by_name_canonical: HashMap<String, Vec<u32>> = HashMap::new();
         let mut names: Vec<String> = Vec::new();
         for entry in snapshot.games {
             // discordId/iconHash são descartados aqui de propósito:
@@ -327,11 +455,40 @@ impl Index {
                 names.push(name);
             }
         }
+        // Índices tolerantes montados dos nomes/executáveis já
+        // internados. Só forma específica entra: canônico curto
+        // ou genérico casaria com meio mundo.
+        for (game_id, name) in names.iter().enumerate() {
+            let canon_name = canonical_name(name);
+            if canonical_is_specific(&canon_name) {
+                by_name_canonical
+                    .entry(canon_name)
+                    .or_default()
+                    .push(game_id as u32);
+            }
+        }
+        for (base, entries) in &by_basename {
+            if is_generic(base) {
+                continue;
+            }
+            let canon = canonical_stem(base);
+            if !canonical_is_specific(&canon) {
+                continue;
+            }
+            let slot = by_canonical.entry(canon).or_default();
+            for (game_id, _) in entries {
+                if !slot.contains(game_id) {
+                    slot.push(*game_id);
+                }
+            }
+        }
         Ok(Index {
             game_count: names.len(),
             generated: snapshot.generated,
             names,
             by_basename,
+            by_canonical,
+            by_name_canonical,
         })
     }
 
@@ -342,6 +499,158 @@ impl Index {
     pub fn knows_basename(&self, basename: &str) -> bool {
         self.by_basename.contains_key(basename)
     }
+
+    /// Jogos candidatos de um basename parecido sem casar
+    /// (variante fora da lista de sufixos, nome contido):
+    /// diagnóstico + sugestão de 1 toque "é o jogo X?".
+    /// Só local, nunca sincroniza. Vazio = nada parecido.
+    pub fn near_miss_candidates(&self, basename: &str) -> Vec<String> {
+        if self.knows_basename(basename) || is_generic(basename) {
+            return Vec::new();
+        }
+        let canon = canonical_stem(basename);
+        if canon.len() < 6 {
+            return Vec::new();
+        }
+        let mut ids: Vec<u32> = Vec::new();
+        // Contido nos dois sentidos sobre a forma canônica:
+        // "splitfictionrepackfitgirl" contém "splitfiction";
+        // executável curto contido no nome também sugere.
+        // Prefixo de 4 letras filtra antes do contains p/ a
+        // varredura não virar 200 processos × 11 mil chaves.
+        let prefix: String = canon.chars().take(4).collect();
+        for (known, owners) in &self.by_canonical {
+            if known.len() < 6 {
+                continue;
+            }
+            let known_prefix: String = known.chars().take(4).collect();
+            if !(known.starts_with(&prefix) || canon.starts_with(&known_prefix)) {
+                continue;
+            }
+            if canon.contains(known.as_str()) || known.contains(canon.as_str()) {
+                for id in owners {
+                    if !ids.contains(id) {
+                        ids.push(*id);
+                    }
+                }
+            }
+        }
+        let mut names: Vec<String> = ids
+            .iter()
+            .map(|id| self.names[*id as usize].clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names.truncate(MAX_CANDIDATES);
+        names
+    }
+
+    pub fn near_miss(&self, basename: &str) -> bool {
+        !self.near_miss_candidates(basename).is_empty()
+    }
+
+    /// Este processo pode casar em algum nível (exato, tolerante,
+    /// pasta, título ou regra do dono)? A varredura só devolve
+    /// esses — o resto da lista de processos nem é olhado além
+    /// do nome, e nada sai do computador.
+    pub fn could_match(&self, proc: &ProcInfo, custom: &[CustomGame]) -> bool {
+        if self.knows_basename(&proc.basename) {
+            return true;
+        }
+        if custom.iter().any(|c| c.exe == proc.basename) {
+            return true;
+        }
+        let canon = canonical_stem(&proc.basename);
+        if canonical_is_specific(&canon) && self.by_canonical.contains_key(&canon) {
+            return true;
+        }
+        if let Some(path) = &proc.path {
+            if folder_game_ids(self, path).is_some() {
+                return true;
+            }
+        }
+        if let Some(title) = &proc.title {
+            if title_game_ids(self, title).is_some() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Pasta do caminho cujo nome é exatamente o nome de um jogo
+/// (forma canônica): `D:/Jogos/Split Fiction/Win64/qualquer.exe`.
+/// Repack costuma manter a pasta com o nome do jogo mesmo
+/// renomeando o executável. Só nome específico e único decide
+/// no cruzamento; aqui devolve os donos da pasta.
+fn folder_game_ids(index: &Index, path: &str) -> Option<Vec<u32>> {
+    let normalized = normalize_path(path);
+    let mut parts: Vec<&str> = normalized.split('/').collect();
+    parts.pop(); // o executável
+                 // Só as 4 pastas mais próximas: "split fiction" na raiz de
+                 // um backup antigo não etiqueta o que roda dentro dele.
+    for part in parts.iter().rev().take(4) {
+        let canon = canonical_name(part);
+        if canonical_is_specific(&canon) {
+            if let Some(ids) = index.by_name_canonical.get(&canon) {
+                return Some(ids.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Processos cujo título de janela NÃO é evidência: navegador
+/// com aba do jogo, Discord, Steam, explorador, editor. Título
+/// só vale vindo do próprio executável do jogo.
+const TITLE_BLOCKED: &[&str] = &[
+    "chrome.exe",
+    "firefox.exe",
+    "msedge.exe",
+    "opera.exe",
+    "brave.exe",
+    "discord.exe",
+    "steam.exe",
+    "explorer.exe",
+    "code.exe",
+    "notepad.exe",
+    "notepad++.exe",
+    "obs64.exe",
+    "obs32.exe",
+    "spotify.exe",
+    "whatsapp.exe",
+    "telegram.exe",
+];
+
+/// Título da janela como evidência auxiliar LOCAL: título que
+/// é o nome do jogo ou começa por ele ("Split Fiction",
+/// "Split Fiction - ..."). O título bruto nunca sincroniza —
+/// só o nome do jogo casado, como nos outros níveis.
+fn title_game_ids(index: &Index, title: &str) -> Option<Vec<u32>> {
+    let canon_title = canonical_name(title);
+    if canon_title.len() < 6 {
+        return None;
+    }
+    // Exato primeiro; prefixo só com nome longo o bastante p/
+    // não casar "Doom" dentro de qualquer título.
+    if let Some(ids) = index.by_name_canonical.get(&canon_title) {
+        return Some(ids.clone());
+    }
+    let mut found: Vec<u32> = Vec::new();
+    for (canon_name, ids) in &index.by_name_canonical {
+        if canon_name.len() >= 8 && canon_title.starts_with(canon_name.as_str()) {
+            for id in ids {
+                if !found.contains(id) {
+                    found.push(*id);
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        None
+    } else {
+        Some(found)
+    }
 }
 
 /// Um processo visto na varredura (só nome e, quando a plataforma
@@ -350,6 +659,9 @@ impl Index {
 pub struct ProcInfo {
     pub basename: String,
     pub path: Option<String>,
+    /// Título da janela (só Windows por ora; só local, nunca
+    /// sincroniza). Evidência auxiliar p/ executável renomeado.
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -386,10 +698,21 @@ pub struct MatchDetail {
 }
 
 pub fn match_processes(index: &Index, procs: &[ProcInfo]) -> Detection {
-    match_processes_detailed(index, procs).detection
+    match_processes_detailed(index, procs, &[]).detection
 }
 
-pub fn match_processes_detailed(index: &Index, procs: &[ProcInfo]) -> MatchDetail {
+/// Níveis, do mais forte ao mais fraco:
+/// 1 caminho bate com a entrada · 2 nome pelado único ·
+/// 3 nome fraco/compartilhado · 4 entrada `>nome` ·
+/// 5 variante tolerante (sufixo curado: trial/shipping/repack…)
+///   ou regra personalizada do dono ·
+/// 6 pasta com o nome exato do jogo · 7 título da janela.
+/// Só o melhor nível presente conta; empate = ambíguo.
+pub fn match_processes_detailed(
+    index: &Index,
+    procs: &[ProcInfo],
+    custom: &[CustomGame],
+) -> MatchDetail {
     // jogo -> (melhor nível, caminho do processo nesse nível)
     let mut best: HashMap<u32, (u8, Option<String>)> = HashMap::new();
     for proc in procs {
@@ -465,6 +788,119 @@ pub fn match_processes_detailed(index: &Index, procs: &[ProcInfo]) -> MatchDetai
             }
         }
     }
+    // Níveis tolerantes e regra do dono. Nome personalizado não
+    // tem id no índice: entra como id sintético no fim de uma
+    // lista de nomes estendida só desta chamada.
+    let mut extra_names: Vec<String> = Vec::new();
+    let note = |best: &mut HashMap<u32, (u8, Option<String>)>,
+                extra_names: &mut Vec<String>,
+                name: String,
+                tier: u8,
+                path: Option<String>| {
+        let id = match extra_names.iter().position(|n| *n == name) {
+            Some(pos) => (index.names.len() + pos) as u32,
+            None => {
+                extra_names.push(name);
+                (index.names.len() + extra_names.len() - 1) as u32
+            }
+        };
+        let slot = best.entry(id).or_insert((tier, path.clone()));
+        if tier < slot.0 || (tier == slot.0 && slot.1.is_none()) {
+            *slot = (tier, path);
+        }
+    };
+    for proc in procs {
+        let base = proc.basename.as_str();
+        if base.is_empty() || base.starts_with("tomadasmart") {
+            continue;
+        }
+        let path = proc.path.as_deref().map(normalize_path);
+        // Regra do dono: evidência declarada por ele, nível 5.
+        // Genérico já foi recusado ao cadastrar.
+        for rule in custom {
+            if rule.exe == base {
+                note(
+                    &mut best,
+                    &mut extra_names,
+                    rule.name.clone(),
+                    5,
+                    path.clone(),
+                );
+            }
+        }
+        // Variante tolerante do executável conhecido. Só quando
+        // o nome NÃO é o exato (exato já pontuou nos níveis 1-4)
+        // e a forma canônica é específica — genérico nunca.
+        if !index.knows_basename(base) && !is_generic(base) {
+            let canon = canonical_stem(base);
+            if canonical_is_specific(&canon) {
+                if let Some(ids) = index.by_canonical.get(&canon) {
+                    for id in ids {
+                        let slot = best.entry(*id).or_insert((5, path.clone()));
+                        if 5 < slot.0 || (5 == slot.0 && slot.1.is_none()) {
+                            *slot = (5, path.clone());
+                        }
+                    }
+                }
+            }
+        }
+        // Pasta com o nome exato do jogo. Executável de sistema/
+        // instalador dentro da pasta não etiqueta; genérico de
+        // jogo (game.exe/launcher.exe) dentro da pasta certa, sim.
+        const FOLDER_BLOCKED: &[&str] = &[
+            "explorer.exe",
+            "cmd.exe",
+            "conhost.exe",
+            "steam.exe",
+            "setup.exe",
+            "install.exe",
+            "unins000.exe",
+            "update.exe",
+            "updater.exe",
+            "autorun.exe",
+            "configurator.exe",
+            "unitycrashhandler64.exe",
+            "unitycrashhandler32.exe",
+            "crashreportclient.exe",
+            "crashpad_handler.exe",
+            "easyanticheat.exe",
+            "easyanticheat_eos.exe",
+            "beservice.exe",
+            "battleye.exe",
+        ];
+        if !FOLDER_BLOCKED.contains(&base)
+            && !TITLE_BLOCKED.contains(&base)
+            && !base.starts_with("unins")
+            && !base.starts_with("vcredist")
+            && !base.starts_with("dxsetup")
+            && !base.contains("crashhandler")
+            && !base.contains("crashpad")
+        {
+            if let Some(p) = &path {
+                if let Some(ids) = folder_game_ids(index, p) {
+                    for id in ids {
+                        let slot = best.entry(id).or_insert((6, path.clone()));
+                        if 6 < slot.0 || (6 == slot.0 && slot.1.is_none()) {
+                            *slot = (6, path.clone());
+                        }
+                    }
+                }
+            }
+        }
+        // Título da janela: evidência mais fraca, só local.
+        if !TITLE_BLOCKED.contains(&base) && !is_generic(base) {
+            if let Some(title) = &proc.title {
+                if let Some(ids) = title_game_ids(index, title) {
+                    for id in ids {
+                        let slot = best.entry(id).or_insert((7, path.clone()));
+                        if 7 < slot.0 || (7 == slot.0 && slot.1.is_none()) {
+                            *slot = (7, path.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
     if best.is_empty() {
         return MatchDetail {
             detection: Detection::None,
@@ -475,13 +911,21 @@ pub fn match_processes_detailed(index: &Index, procs: &[ProcInfo]) -> MatchDetai
     let mut winners: Vec<(String, Option<String>)> = best
         .into_iter()
         .filter(|(_, (tier, _))| *tier == best_tier)
-        .map(|(game_id, (_, path))| (index.names[game_id as usize].clone(), path))
+        .map(|(game_id, (_, path))| {
+            let name = if (game_id as usize) < index.names.len() {
+                index.names[game_id as usize].clone()
+            } else {
+                extra_names[game_id as usize - index.names.len()].clone()
+            };
+            (name, path)
+        })
         .collect();
     // Nome repetido no snapshot (entradas distintas): fica a
     // que tem caminho conhecido — ordenar só por nome mantinha
     // a sem caminho (None < Some) e a capa do Steam se perdia.
     winners.sort_by(|a, b| {
-        a.0.cmp(&b.0).then_with(|| b.1.is_some().cmp(&a.1.is_some()))
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.is_some().cmp(&a.1.is_some()))
     });
     winners.dedup_by(|a, b| a.0 == b.0);
     // Caminho do executável: o mesmo arquivo gerou os candidatos,
@@ -602,6 +1046,8 @@ struct Persisted {
     pending: Vec<PendingEvent>,
     #[serde(default)]
     awaiting: Vec<AwaitingAnswer>,
+    #[serde(default)]
+    custom_games: Vec<CustomGame>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -613,6 +1059,17 @@ pub struct Diagnostics {
     pub snapshot_games: usize,
     pub snapshot_generated: String,
     pub last_error: String,
+    /// Última detecção crua da varredura (antes da confirmação).
+    pub last_detection: String,
+    /// Processo conhecido visto (só basename, só local na tela).
+    pub last_known_process: String,
+    /// Processo parecido com um jogo da lista mas sem casar
+    /// (ex.: splitfiction_repack.exe) — só basename, só local.
+    pub near_miss_process: String,
+    /// Jogos que esse processo parecido lembra (sugestão 1 toque).
+    pub near_miss_candidates: Vec<String>,
+    /// Motivo legível de não ter casado (diagnóstico).
+    pub no_match_reason: String,
 }
 
 struct Inner {
@@ -622,6 +1079,7 @@ struct Inner {
     pending_change: Option<(String, Detection, u64, u32)>,
     pending: Vec<PendingEvent>,
     awaiting: Vec<AwaitingAnswer>,
+    custom_games: Vec<CustomGame>,
     diag: Diagnostics,
     config_path: Option<PathBuf>,
 }
@@ -643,6 +1101,7 @@ impl Default for GamesState {
                 pending_change: None,
                 pending: Vec::new(),
                 awaiting: Vec::new(),
+                custom_games: Vec::new(),
                 diag: Diagnostics {
                     poll_secs: POLL_IDLE_SECS,
                     ..Default::default()
@@ -677,6 +1136,21 @@ impl GamesState {
             inner.open = persisted.open;
             inner.pending = persisted.pending;
             inner.awaiting = persisted.awaiting;
+            // Regra manual do arquivo passa pela mesma validação
+            // do cadastro: arquivo adulterado/velho com executável
+            // genérico (game.exe) etiquetaria qualquer programa.
+            let mut custom: Vec<CustomGame> = Vec::new();
+            for rule in persisted.custom_games {
+                if let Ok(valid) = validate_custom_game(&rule.name, &rule.exe) {
+                    if !custom.iter().any(|c| c.exe == valid.exe) {
+                        custom.push(valid);
+                    }
+                }
+                if custom.len() >= 100 {
+                    break;
+                }
+            }
+            inner.custom_games = custom;
             prune_awaiting(&mut inner.awaiting, now_ms());
             // Teto mantendo os mais NOVOS: truncar pelo fim
             // descartaria justamente o fechamento mais recente e
@@ -697,6 +1171,7 @@ impl GamesState {
             open: inner.open.clone(),
             pending: inner.pending.clone(),
             awaiting: inner.awaiting.clone(),
+            custom_games: inner.custom_games.clone(),
         };
         if let Ok(raw) = serde_json::to_string(&persisted) {
             let tmp = path.with_extension("json.tmp");
@@ -738,6 +1213,7 @@ impl GamesState {
             inner.open = None;
             inner.pending.clear();
             inner.awaiting.clear();
+            inner.custom_games.clear();
             inner.pending_change = None;
             inner.index = None;
             inner.diag.snapshot_games = 0;
@@ -801,8 +1277,9 @@ impl GamesState {
                 return POLL_IDLE_SECS;
             }
         };
-        let (procs, total) = scan_processes(&index);
-        let detail = match_processes_detailed(&index, &procs);
+        let custom = self.custom_games();
+        let (procs, total, near_miss) = scan_processes(&index, &custom);
+        let detail = match_processes_detailed(&index, &procs, &custom);
         let detection = detail.detection.clone();
         let exe_path = detail.exe_path.clone();
         let now = now_ms();
@@ -827,6 +1304,35 @@ impl GamesState {
             inner.diag.process_count = total;
             inner.diag.scan_duration_ms = started.elapsed().as_millis() as u64;
             inner.diag.last_error.clear();
+            inner.diag.last_detection = match &detection {
+                Detection::None => String::new(),
+                Detection::Matched(name) => name.clone(),
+                Detection::Ambiguous(names) => format!("ambíguo: {}", names.join(", ")),
+            };
+            inner.diag.last_known_process = procs
+                .first()
+                .map(|p| p.basename.clone())
+                .unwrap_or_default();
+            match near_miss {
+                Some((process, candidates)) => {
+                    inner.diag.no_match_reason = format!(
+                        "{process} parece {}, mas o nome não casa com a lista interna — confirme em 1 toque ou cadastre o jogo manualmente",
+                        candidates.join(" / ")
+                    );
+                    inner.diag.near_miss_process = process;
+                    inner.diag.near_miss_candidates = candidates;
+                }
+                None => {
+                    inner.diag.near_miss_process = String::new();
+                    inner.diag.near_miss_candidates = Vec::new();
+                    inner.diag.no_match_reason = if detection == Detection::None {
+                        "nenhum executável conhecido, variante, pasta ou título de jogo visto"
+                            .into()
+                    } else {
+                        String::new()
+                    };
+                }
+            }
             let open_key = inner
                 .open
                 .as_ref()
@@ -851,10 +1357,7 @@ impl GamesState {
                         if let Some(path) = &exe_path {
                             open.exe_path = path.clone();
                             let open_id = open.id.clone();
-                            if let Some(item) = inner
-                                .awaiting
-                                .iter_mut()
-                                .find(|a| a.id == open_id)
+                            if let Some(item) = inner.awaiting.iter_mut().find(|a| a.id == open_id)
                             {
                                 if item.exe_path.is_empty() {
                                     item.exe_path = path.clone();
@@ -874,7 +1377,7 @@ impl GamesState {
                         CONFIRM_SCANS <= 1
                     }
                 };
-                poll = POLL_ACTIVE_SECS;
+                poll = POLL_CONFIRM_SECS;
                 if confirmed {
                     let (_, new_detection, first_ms, _) = inner.pending_change.take().unwrap();
                     if let Some(mut open) = inner.open.take() {
@@ -980,11 +1483,48 @@ impl GamesState {
         }
     }
 
+    pub fn custom_games(&self) -> Vec<CustomGame> {
+        self.inner
+            .lock()
+            .map(|i| i.custom_games.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn add_custom_game(&self, name: &str, exe: &str) -> Result<Vec<CustomGame>, String> {
+        let rule = validate_custom_game(name, exe)?;
+        let mut inner = self.inner.lock().map_err(|_| "detector travado")?;
+        if inner.custom_games.len() >= 100 {
+            return Err("limite de 100 jogos personalizados".into());
+        }
+        inner.custom_games.retain(|c| c.exe != rule.exe);
+        inner.custom_games.push(rule);
+        inner.custom_games.sort_by(|a, b| a.name.cmp(&b.name));
+        let out = inner.custom_games.clone();
+        self.persist(&inner);
+        Ok(out)
+    }
+
+    pub fn remove_custom_game(&self, exe: &str) -> Vec<CustomGame> {
+        let exe = basename_of(&normalize_path(exe)).to_string();
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.custom_games.retain(|c| c.exe != exe);
+            let out = inner.custom_games.clone();
+            self.persist(&inner);
+            return out;
+        }
+        Vec::new()
+    }
+
     pub fn status_json(&self) -> serde_json::Value {
         let inner = self.inner.lock().ok();
-        let (open, diag, pending) = match &inner {
-            Some(inner) => (inner.open.clone(), inner.diag.clone(), inner.pending.len()),
-            None => (None, Diagnostics::default(), 0),
+        let (open, diag, pending, custom) = match &inner {
+            Some(inner) => (
+                inner.open.clone(),
+                inner.diag.clone(),
+                inner.pending.len(),
+                inner.custom_games.clone(),
+            ),
+            None => (None, Diagnostics::default(), 0, Vec::new()),
         };
         serde_json::json!({
             "enabled": self.is_enabled(),
@@ -1004,6 +1544,14 @@ impl GamesState {
             "snapshotGames": diag.snapshot_games,
             "snapshotGenerated": diag.snapshot_generated,
             "lastError": diag.last_error,
+            "lastDetection": diag.last_detection,
+            "lastKnownProcess": diag.last_known_process,
+            "nearMissProcess": diag.near_miss_process,
+            "nearMissCandidates": diag.near_miss_candidates,
+            "noMatchReason": diag.no_match_reason,
+            "customGames": custom.iter().map(|c| serde_json::json!({
+                "name": c.name, "exe": c.exe,
+            })).collect::<Vec<_>>(),
         })
     }
 }
@@ -1069,13 +1617,17 @@ fn push_pending(pending: &mut Vec<PendingEvent>, session: GameSession, closing: 
 /// Devolve (processos que podem casar, total de processos vistos).
 /// Só nome/caminho de executável; nada disso sai do computador.
 #[cfg(target_os = "linux")]
-pub fn scan_processes(index: &Index) -> (Vec<ProcInfo>, usize) {
+pub fn scan_processes(
+    index: &Index,
+    custom: &[CustomGame],
+) -> (Vec<ProcInfo>, usize, Option<(String, Vec<String>)>) {
     let mut out = Vec::new();
     let mut total = 0usize;
     let own_pid = std::process::id().to_string();
     let Ok(entries) = std::fs::read_dir("/proc") else {
-        return (out, 0);
+        return (out, 0, None);
     };
+    let mut near_miss: Option<(String, Vec<String>)> = None;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid) = name.to_str() else { continue };
@@ -1097,6 +1649,7 @@ pub fn scan_processes(index: &Index) -> (Vec<ProcInfo>, usize) {
             candidates.push(ProcInfo {
                 basename: basename_of(path).to_string(),
                 path: Some(path.clone()),
+                title: None,
             });
         }
         if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
@@ -1110,29 +1663,35 @@ pub fn scan_processes(index: &Index) -> (Vec<ProcInfo>, usize) {
                 candidates.push(ProcInfo {
                     basename: comm,
                     path,
+                    title: None,
                 });
             }
         }
         for candidate in candidates {
-            if index.knows_basename(&candidate.basename) {
+            if index.could_match(&candidate, custom) {
                 out.push(candidate);
+            } else if near_miss.is_none() {
+                let candidates = index.near_miss_candidates(&candidate.basename);
+                if !candidates.is_empty() {
+                    near_miss = Some((candidate.basename.clone(), candidates));
+                }
             }
         }
     }
-    (out, total)
+    (out, total, near_miss)
 }
 
 #[cfg(target_os = "windows")]
-pub fn scan_processes(index: &Index) -> (Vec<ProcInfo>, usize) {
-    // Toolhelp32: nome do executável de cada processo. Só para os
-    // poucos cujo nome casa com o snapshot, lê também o caminho
-    // do executável (OpenProcess limitado + QueryFullProcess-
-    // ImageName) — é o que desambigua hl2.exe/fm.exe/game.exe
-    // pela pasta, igual ao Linux. Nome e caminho nunca saem do
-    // computador; processo protegido/sem permissão fica só com o
-    // nome (níveis fracos do cruzamento, ambíguo sem chute).
+pub fn scan_processes(
+    index: &Index,
+    custom: &[CustomGame],
+) -> (Vec<ProcInfo>, usize, Option<(String, Vec<String>)>) {
+    // Toolhelp32: nome do executável de cada processo. Caminho
+    // só dos que podem casar (OpenProcess limitado). Título da
+    // janela via EnumWindows, casado por PID, só local.
+    use std::collections::HashMap as Map;
     use windows::core::PWSTR;
-    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
@@ -1140,6 +1699,10 @@ pub fn scan_processes(index: &Index) -> (Vec<ProcInfo>, usize) {
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible,
     };
     fn exe_path(pid: u32) -> Option<String> {
         unsafe {
@@ -1162,11 +1725,45 @@ pub fn scan_processes(index: &Index) -> (Vec<ProcInfo>, usize) {
             }
         }
     }
+    // PID -> título da janela visível mais longa. Só local.
+    fn window_titles() -> Map<u32, String> {
+        unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+            unsafe {
+                let titles = &mut *(lparam.0 as *mut Map<u32, String>);
+                if IsWindowVisible(hwnd).as_bool() {
+                    let len = GetWindowTextLengthW(hwnd);
+                    if len > 0 && len < 512 {
+                        let mut buf = vec![0u16; (len + 1) as usize];
+                        let got = GetWindowTextW(hwnd, &mut buf);
+                        if got > 0 {
+                            let title = String::from_utf16_lossy(&buf[..got as usize]);
+                            let mut pid = 0u32;
+                            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                            if pid != 0 && !title.trim().is_empty() {
+                                let slot = titles.entry(pid).or_default();
+                                if title.len() > slot.len() {
+                                    *slot = title;
+                                }
+                            }
+                        }
+                    }
+                }
+                windows::core::BOOL(1)
+            }
+        }
+        let mut titles: Map<u32, String> = Map::new();
+        unsafe {
+            let _ = EnumWindows(Some(collect), LPARAM(&mut titles as *mut _ as isize));
+        }
+        titles
+    }
+    let titles = window_titles();
     let mut out = Vec::new();
     let mut total = 0usize;
+    let mut near_miss: Option<(String, Vec<String>)> = None;
     unsafe {
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return (out, 0);
+            return (out, 0, None);
         };
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -1181,11 +1778,48 @@ pub fn scan_processes(index: &Index) -> (Vec<ProcInfo>, usize) {
                     .position(|c| *c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let basename = normalize_path(&String::from_utf16_lossy(&entry.szExeFile[..len]));
-                if entry.th32ProcessID != std::process::id() && index.knows_basename(&basename) {
-                    out.push(ProcInfo {
-                        path: exe_path(entry.th32ProcessID),
+                let pid = entry.th32ProcessID;
+                if pid != std::process::id() {
+                    // Caminho p/ quem pode casar por nome/variante/
+                    // regra/título, p/ parecido (sugestão) e p/
+                    // processo com janela visível que não é app
+                    // conhecido: sem o caminho, a pasta com nome do
+                    // jogo nunca era alcançada no Windows justamente
+                    // no repack com executável renomeado (o caso que
+                    // a pasta existe p/ cobrir). Jogo rodando tem
+                    // janela; serviço/helper sem janela não paga o
+                    // OpenProcess. Só local, como o resto.
+                    let title = titles.get(&pid).cloned();
+                    let probe = ProcInfo {
+                        basename: basename.clone(),
+                        path: None,
+                        title: title.clone(),
+                    };
+                    let titled = title
+                        .as_deref()
+                        .map(|t| !t.trim().is_empty())
+                        .unwrap_or(false);
+                    let path = if index.could_match(&probe, custom)
+                        || (titled && !TITLE_BLOCKED.contains(&basename.as_str()))
+                        || !index.near_miss_candidates(&basename).is_empty()
+                    {
+                        exe_path(pid)
+                    } else {
+                        None
+                    };
+                    let candidate = ProcInfo {
                         basename,
-                    });
+                        path,
+                        title,
+                    };
+                    if index.could_match(&candidate, custom) {
+                        out.push(candidate);
+                    } else if near_miss.is_none() {
+                        let candidates = index.near_miss_candidates(&candidate.basename);
+                        if !candidates.is_empty() {
+                            near_miss = Some((candidate.basename.clone(), candidates));
+                        }
+                    }
                 }
                 if Process32NextW(snapshot, &mut entry).is_err() {
                     break;
@@ -1194,12 +1828,15 @@ pub fn scan_processes(index: &Index) -> (Vec<ProcInfo>, usize) {
         }
         let _ = CloseHandle(snapshot);
     }
-    (out, total)
+    (out, total, near_miss)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub fn scan_processes(_index: &Index) -> (Vec<ProcInfo>, usize) {
-    (Vec::new(), 0)
+pub fn scan_processes(
+    _index: &Index,
+    _custom: &[CustomGame],
+) -> (Vec<ProcInfo>, usize, Option<(String, Vec<String>)>) {
+    (Vec::new(), 0, None)
 }
 
 /// Dorme em fatias de 1 s para desligar rápido sem thread zumbi.
@@ -1236,6 +1873,7 @@ mod tests {
         ProcInfo {
             basename: basename.into(),
             path: path.map(|p| p.into()),
+            title: None,
         }
     }
 
@@ -1331,6 +1969,31 @@ mod tests {
             match_processes(&index, &[proc("game.exe", None)]),
             Detection::None
         );
+    }
+
+    #[test]
+    fn split_fiction_casa_e_trial_e_quase() {
+        let index = Index::load().unwrap();
+        assert_eq!(
+            match_processes(&index, &[proc("splitfiction.exe", None)]),
+            Detection::Matched("Split Fiction".into())
+        );
+        assert_eq!(
+            match_processes(
+                &index,
+                &[proc(
+                    "splitfiction.exe",
+                    Some("d:/steam/steamapps/common/split fiction/split/binaries/win64/splitfiction.exe")
+                )]
+            ),
+            Detection::Matched("Split Fiction".into())
+        );
+        // Trial agora casa tolerante (sufixo curado).
+        assert_eq!(
+            match_processes(&index, &[proc("splitfiction_trial.exe", None)]),
+            Detection::Matched("Split Fiction".into())
+        );
+        assert!(!index.near_miss("splitfiction.exe"));
     }
 
     #[test]
@@ -1521,13 +2184,14 @@ mod tests {
                 "back4blood.exe",
                 Some("d:/steam/steamapps/common/back 4 blood/win64/back4blood.exe"),
             )],
+            &[],
         );
         assert_eq!(detail.detection, Detection::Matched("Back 4 Blood".into()));
         assert_eq!(
             detail.exe_path.as_deref(),
             Some("d:/steam/steamapps/common/back 4 blood/win64/back4blood.exe")
         );
-        let none = match_processes_detailed(&index, &[proc("chrome.exe", None)]);
+        let none = match_processes_detailed(&index, &[proc("chrome.exe", None)], &[]);
         assert_eq!(none.detection, Detection::None);
         assert_eq!(none.exe_path, None);
     }
@@ -1550,12 +2214,10 @@ mod tests {
                 proc("doom.exe", None),
                 proc("doom.exe", Some("c:/jogos/pasta/doom.exe")),
             ],
+            &[],
         );
         assert_eq!(detail.detection, Detection::Matched("Doom".into()));
-        assert_eq!(
-            detail.exe_path.as_deref(),
-            Some("c:/jogos/pasta/doom.exe")
-        );
+        assert_eq!(detail.exe_path.as_deref(), Some("c:/jogos/pasta/doom.exe"));
     }
 
     #[test]
@@ -1590,5 +2252,136 @@ mod tests {
         let set: std::collections::BTreeSet<String> =
             ["b".to_string(), "a".to_string()].into_iter().collect();
         assert_eq!(set.into_iter().collect::<Vec<_>>(), vec!["a", "b"]);
+    }
+    #[test]
+    fn variantes_repack_trial_launcher_casam() {
+        let index = Index::load().unwrap();
+        for exe in [
+            "splitfiction_trial.exe",
+            "splitfiction-win64-shipping.exe",
+            "SplitFictionLauncher.exe",
+            "play_splitfiction.exe",
+            "splitfiction_repack.exe",
+            "splitfiction-cracked.exe",
+        ] {
+            assert_eq!(
+                match_processes(&index, &[proc(&exe.to_lowercase(), None)]),
+                Detection::Matched("Split Fiction".into()),
+                "{exe}"
+            );
+        }
+        assert_eq!(canonical_stem("SplitFiction_Trial.exe"), "splitfiction");
+        assert_eq!(canonical_stem("game_trial.exe"), "game");
+    }
+
+    #[test]
+    fn tolerante_nao_inventa_nem_usa_generico() {
+        let index = Index::load().unwrap();
+        // Genérico com sufixo continua genérico.
+        assert_eq!(
+            match_processes(&index, &[proc("game_trial.exe", None)]),
+            Detection::None
+        );
+        assert_eq!(
+            match_processes(&index, &[proc("launcher.exe", None)]),
+            Detection::None
+        );
+        // Nome contido sem sufixo curado NÃO etiqueta: vira
+        // sugestão de 1 toque com o candidato certo.
+        assert_eq!(
+            match_processes(&index, &[proc("splitfictionrepackfitgirl.exe", None)]),
+            Detection::None
+        );
+        assert_eq!(
+            index.near_miss_candidates("splitfictionrepackfitgirl.exe"),
+            vec!["Split Fiction".to_string()]
+        );
+        // Programa qualquer não sugere nada.
+        assert!(index.near_miss_candidates("chrome.exe").is_empty());
+        assert!(index.near_miss_candidates("notepad.exe").is_empty());
+    }
+
+    #[test]
+    fn pasta_com_nome_do_jogo_etiqueta_repack_renomeado() {
+        let index = Index::load().unwrap();
+        assert_eq!(
+            match_processes(
+                &index,
+                &[proc(
+                    "qualquercoisa.exe",
+                    Some("d:/jogos/split fiction/binaries/win64/qualquercoisa.exe"),
+                )]
+            ),
+            Detection::Matched("Split Fiction".into())
+        );
+        // Instalador dentro da pasta não etiqueta.
+        assert_eq!(
+            match_processes(
+                &index,
+                &[proc("setup.exe", Some("d:/jogos/split fiction/setup.exe"),)]
+            ),
+            Detection::None
+        );
+        // App conhecido (navegador/Discord/OBS) dentro da pasta
+        // também não: pasta é evidência do executável do jogo,
+        // não de qualquer programa guardado lá.
+        assert_eq!(
+            match_processes(
+                &index,
+                &[proc(
+                    "chrome.exe",
+                    Some("d:/jogos/split fiction/chrome.exe"),
+                )]
+            ),
+            Detection::None
+        );
+        // Pasta genérica não etiqueta.
+        assert_eq!(
+            match_processes(
+                &index,
+                &[proc(
+                    "qualquercoisa.exe",
+                    Some("d:/jogos/bin/qualquercoisa.exe"),
+                )]
+            ),
+            Detection::None
+        );
+    }
+
+    #[test]
+    fn titulo_da_janela_auxiliar_sem_navegador() {
+        let index = Index::load().unwrap();
+        let mut p = proc("renomeado.exe", None);
+        p.title = Some("Split Fiction".into());
+        assert_eq!(
+            match_processes(&index, &[p]),
+            Detection::Matched("Split Fiction".into())
+        );
+        // Aba do navegador com o nome do jogo não etiqueta.
+        let mut chrome = proc("chrome.exe", None);
+        chrome.title = Some("Split Fiction - YouTube".into());
+        assert_eq!(match_processes(&index, &[chrome]), Detection::None);
+    }
+
+    #[test]
+    fn jogo_personalizado_e_validacao() {
+        let index = test_index();
+        let custom =
+            vec![validate_custom_game("Meu Jogo Pirata", "C:\\Jogos\\meujogo_x.exe").unwrap()];
+        assert_eq!(custom[0].exe, "meujogo_x.exe");
+        assert_eq!(
+            match_processes_detailed(&index, &[proc("meujogo_x.exe", None)], &custom).detection,
+            Detection::Matched("Meu Jogo Pirata".into())
+        );
+        assert!(validate_custom_game("X", "game.exe").is_err());
+        assert!(validate_custom_game("", "jogo.exe").is_err());
+        // Nome longo do snapshot (85 chars) cabe na sugestão 1 toque.
+        assert!(validate_custom_game(&"J".repeat(85), "jogo.exe").is_ok());
+        // Regra do dono não vence detecção exata forte de outro jogo.
+        let custom2 = vec![validate_custom_game("Errado", "cs2.exe").unwrap()];
+        assert_eq!(
+            match_processes_detailed(&index, &[proc("cs2.exe", None)], &custom2).detection,
+            Detection::Matched("Counter-Strike 2".into())
+        );
     }
 }
