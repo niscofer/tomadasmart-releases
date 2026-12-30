@@ -209,10 +209,119 @@
     return lines;
   }
 
+  // Dashboard "bom": tomada com resumo ou leitura. Leitura vazia
+  // (doc de hoje ausente, sync do celular atrasado) NÃO prova que
+  // o histórico acabou — nunca apaga o que já estava na tela/cache.
+  function isGoodDashboard(data) {
+    if (!data || !Array.isArray(data.devices)) return false;
+    return data.devices.some(function (dev) {
+      return !!dev && ((Array.isArray(dev.summaries) && dev.summaries.length > 0) ||
+        (Array.isArray(dev.samples) && dev.samples.length > 0));
+    });
+  }
+  function summaryHasData(s) {
+    return !!s && (isFinite(s.kwh_estimado) || isFinite(s.custo_estimado_brl) ||
+      (isFinite(s.leituras) && s.leituras > 0));
+  }
+  // Mescla uma tomada: amostras são união por timestamp (a nova
+  // corrige a do mesmo instante), resumo do dia só substitui se
+  // trouxer dado. Devolve também se a leitura nova contribuiu
+  // coleta (p/ não rejuvenescer dado velho sem coleta nova).
+  function mergeDevice(old, d) {
+    var contributed = false;
+    var summariesByDay = {};
+    (old.summaries || []).forEach(function (s) { if (s && s.dia) summariesByDay[s.dia] = s; });
+    (d.summaries || []).forEach(function (s) {
+      if (!s || !s.dia) return;
+      if (!summariesByDay[s.dia] || summaryHasData(s)) {
+        summariesByDay[s.dia] = s;
+        if (summaryHasData(s)) contributed = true;
+      }
+    });
+    var samplesByT = {};
+    (old.samples || []).forEach(function (x) {
+      if (x && isFinite(x.t) && isFinite(x.w)) samplesByT[x.t] = x;
+    });
+    (d.samples || []).forEach(function (x) {
+      if (x && isFinite(x.t) && isFinite(x.w)) {
+        samplesByT[x.t] = x;
+        contributed = true;
+      }
+    });
+    var samples = Object.keys(samplesByT).map(function (t) { return samplesByT[t]; })
+      .sort(function (a, b) { return a.t - b.t; });
+    if (samples.length) {
+      var floor = samples[samples.length - 1].t - 7 * 86400000;
+      samples = samples.filter(function (x) { return x.t >= floor; });
+    }
+    var merged = {};
+    Object.keys(old).forEach(function (k) { merged[k] = old[k]; });
+    Object.keys(d).forEach(function (k) { merged[k] = d[k]; });
+    merged.summaries = Object.keys(summariesByDay).sort()
+      .map(function (dia) { return summariesByDay[dia]; });
+    merged.samples = samples;
+    return { device: merged, contributed: contributed };
+  }
+  // Mescla a leitura nova sobre a anterior/cache SEM apagar
+  // coleta. Leve (polling, só hoje): tomada ausente continua na
+  // tela. Completa boa: união por tomada presente — leitura boa
+  // só por resumo, sem as amostras de hoje (doc atrasado), não
+  // apaga o histórico que já estava aqui; tomada ausente na
+  // completa sai (foi removida, não é falha de leitura).
+  // Completa vazia sobre dado bom mantém o anterior rotulado
+  // (keptPrevious). Janela de amostras: poda só o que ficou
+  // >7 dias atrás da amostra mais nova conhecida.
+  function mergeDashboard(oldData, part) {
+    if (!part || typeof part !== "object") return oldData || part;
+    if (!oldData || !isGoodDashboard(oldData)) return part;
+    if (!part.partial && !isGoodDashboard(part)) {
+      var kept = {};
+      Object.keys(oldData).forEach(function (k) { kept[k] = oldData[k]; });
+      kept.keptPrevious = true;
+      return kept;
+    }
+    var contributed = false;
+    var oldByHash = {};
+    (oldData.devices || []).forEach(function (d) { oldByHash[d.hash || ""] = d; });
+    var seenHash = {};
+    var devices = (part.devices || []).map(function (d) {
+      seenHash[d.hash || ""] = true;
+      var old = oldByHash[d.hash || ""];
+      if (!old) {
+        if ((d.summaries || []).length || (d.samples || []).length) contributed = true;
+        return d;
+      }
+      var result = mergeDevice(old, d);
+      if (result.contributed) contributed = true;
+      return result.device;
+    });
+    if (part.partial) {
+      (oldData.devices || []).forEach(function (d) {
+        if (!seenHash[d.hash || ""]) devices.push(d);
+      });
+    }
+    var out = {};
+    Object.keys(oldData).forEach(function (k) { out[k] = oldData[k]; });
+    Object.keys(part).forEach(function (k) { out[k] = part[k]; });
+    out.devices = devices;
+    out.partial = false;
+    if (!part.batch && oldData.batch) out.batch = oldData.batch;
+    if (!part.settings && oldData.settings) out.settings = oldData.settings;
+    // Leitura leve sem nenhuma coleta nova não rejuvenesce o dado:
+    // a idade exibida continua a da última coleta real conhecida.
+    out.syncedAtMs = contributed
+      ? (Math.max(part.syncedAtMs || 0, oldData.syncedAtMs || 0) || null)
+      : (oldData.syncedAtMs || null);
+    out.fromCache = contributed ? false : !!oldData.fromCache;
+    out.keptPrevious = !contributed;
+    return out;
+  }
+
   var api = { fmtNum: fmtNum, fmtW: fmtW, fmtKwh: fmtKwh, fmtBrl: fmtBrl,
     ageLabel: ageLabel, isStale: isStale, dayKey: dayKey,
     cycleRange: cycleRange, sumSummaries: sumSummaries,
     detectSessions: detectSessions, parseBrNumber: parseBrNumber,
+    isGoodDashboard: isGoodDashboard, mergeDashboard: mergeDashboard,
     fmtBytes: fmtBytes, parseVersion: parseVersion, compareVersions: compareVersions, batchLines: batchLines };
   global.TomadaLogic = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
