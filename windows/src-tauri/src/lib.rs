@@ -3,9 +3,13 @@
 //! Leitura + comando com cofre (ver vault.rs):
 //! - Chaves da Tuya só chegam cifradas do celular e só abrem com a
 //!   senha do cofre digitada aqui; sem conta Google e sem senha,
-//!   ninguém comanda. Sem escrever no Firestore: só GETs na área
-//!   privada do próprio usuário logado
-//!   (`users/{uid}/...`), protegida pelas regras só-dono atuais.
+//!   ninguém comanda. Escritas no Firestore só na área privada do
+//!   próprio usuário logado (`users/{uid}/...`, regras só-dono):
+//!   sessões/foto de jogo (opt-in) e configurações não-secretas do
+//!   desktop (`desktopSettings/app`, whitelist em desktop_data.rs).
+//!   Configurações e o último dashboard bom também ficam em arquivo
+//!   local no app_data_dir — atualizar o app não pode apagar tema,
+//!   toggles nem o histórico de hoje (ver desktop_data.rs).
 //! - O código de sincronização (`syncCode`) nunca é lido para a UI nem
 //!   exposto: o parser de settings usa whitelist de campos.
 //! - Login Google no navegador do sistema (OAuth authorization code +
@@ -36,12 +40,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
+mod desktop_data;
 mod game_art;
 mod games;
 mod vault;
@@ -58,14 +62,14 @@ const GOOGLE_CLIENT_ID: Option<&str> = match option_env!("TOMADAS_DESKTOP_GOOGLE
         None => option_env!("TOMADAS_LINUX_GOOGLE_CLIENT_ID"),
     },
 };
-const GOOGLE_CLIENT_SECRET: Option<&str> =
-    match option_env!("TOMADAS_DESKTOP_GOOGLE_CLIENT_SECRET") {
+const GOOGLE_CLIENT_SECRET: Option<&str> = match option_env!("TOMADAS_DESKTOP_GOOGLE_CLIENT_SECRET")
+{
+    Some(v) => Some(v),
+    None => match option_env!("TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET") {
         Some(v) => Some(v),
-        None => match option_env!("TOMADAS_WINDOWS_GOOGLE_CLIENT_SECRET") {
-            Some(v) => Some(v),
-            None => option_env!("TOMADAS_LINUX_GOOGLE_CLIENT_SECRET"),
-        },
-    };
+        None => option_env!("TOMADAS_LINUX_GOOGLE_CLIENT_SECRET"),
+    },
+};
 // Identificador mantido igual ao do Windows para não quebrar dados/
 // autostart de quem já usa; no Linux ele só nomeia o item no Secret
 // Service e a pasta de dados do app.
@@ -135,6 +139,13 @@ struct AppState {
     /// renovação): sem isso, conferir a geração e gravar depois
     /// ainda tinha janela p/ o logout passar no meio.
     auth_lock: Mutex<()>,
+    /// Configurações não-secretas persistentes + cache do último
+    /// dashboard bom (desktop_data.rs). Sobrevivem à atualização;
+    /// o cache é apagado no logout e amarrado à conta por hash.
+    desktop: std::sync::Arc<desktop_data::DesktopSettingsStore>,
+    dashboard_cache: std::sync::Arc<desktop_data::DashboardCacheStore>,
+    settings_sync_active: AtomicBool,
+    settings_sync_requested: AtomicU64,
     id_token: Mutex<Option<(String, u64)>>, // (token, expira em ms)
     vault: vault::VaultState,
 }
@@ -204,8 +215,8 @@ fn pct_decode(s: &str) -> String {
 /// só "não conectado" gera loop de login; e NUNCA há fallback para
 /// arquivo em claro — sem cofre do sistema, sem sessão guardada.
 fn load_session() -> Result<Option<Session>, String> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|e| keyring_unavailable(&e))?;
+    let entry =
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| keyring_unavailable(&e))?;
     match entry.get_password() {
         Ok(raw) => serde_json::from_str(&raw)
             .map(Some)
@@ -239,8 +250,8 @@ fn probe_keyring() -> Result<(), String> {
 }
 
 fn save_session(session: &Session) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|e| keyring_unavailable(&e))?;
+    let entry =
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| keyring_unavailable(&e))?;
     let raw = serde_json::to_string(session).map_err(|e| e.to_string())?;
     entry
         .set_password(&raw)
@@ -285,8 +296,12 @@ fn clear_sgdb_key() {
 // ---------- HTTP ----------
 
 fn http() -> Result<reqwest::Client, String> {
+    http_timeout(Duration::from_secs(25))
+}
+
+fn http_timeout(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(25))
+        .timeout(timeout)
         .user_agent(format!(
             "TomadaSmart-{}/{}",
             PLATFORM_LABEL,
@@ -311,7 +326,9 @@ async fn get_json(url: &str, bearer: Option<&str>) -> Result<Option<Value>, Stri
         // Nunca ecoar corpo inteiro: pode conter detalhe da conta.
         return Err(format!("o servidor respondeu HTTP {}", status.as_u16()));
     }
-    serde_json::from_str(&text).map(Some).map_err(|e| e.to_string())
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 async fn post_form(url: &str, form: &[(&str, &str)]) -> Result<Value, String> {
@@ -330,7 +347,9 @@ async fn post_form(url: &str, form: &[(&str, &str)]) -> Result<Value, String> {
             .or_else(|| value.get("error"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        return Err(format!("HTTP {} {}", status.as_u16(), detail).trim().to_string());
+        return Err(format!("HTTP {} {}", status.as_u16(), detail)
+            .trim()
+            .to_string());
     }
     Ok(value)
 }
@@ -354,7 +373,9 @@ async fn post_json(url: &str, body: &Value) -> Result<Value, String> {
 // ---------- login Google (navegador do sistema + PKCE + loopback) ----------
 
 fn oauth_configured() -> bool {
-    GOOGLE_CLIENT_ID.map(|s| !s.trim().is_empty()).unwrap_or(false)
+    GOOGLE_CLIENT_ID
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
 }
 
 #[derive(Serialize)]
@@ -404,9 +425,7 @@ fn auth_status() -> AuthStatus {
 /// conexão qualquer derrubava o fluxo). Teto de conexões estranhas
 /// para não virar espera infinita. Roda em thread bloqueante.
 fn wait_oauth_callback(listener: TcpListener, expected_state: String) -> Result<String, String> {
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| e.to_string())?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(300);
     let mut stray = 0u32;
     loop {
@@ -425,9 +444,7 @@ fn wait_oauth_callback(listener: TcpListener, expected_state: String) -> Result<
                         Ok(0) => break,
                         Ok(n) => {
                             buf.extend_from_slice(&chunk[..n]);
-                            if buf.len() >= 8192
-                                || buf.windows(4).any(|w| w == b"\r\n\r\n")
-                            {
+                            if buf.len() >= 8192 || buf.windows(4).any(|w| w == b"\r\n\r\n") {
                                 break;
                             }
                         }
@@ -463,16 +480,21 @@ fn wait_oauth_callback(listener: TcpListener, expected_state: String) -> Result<
                     );
                     if stray > 32 {
                         return Err(
-                            "conexões estranhas demais na escuta do login; tente de novo"
-                                .into(),
+                            "conexões estranhas demais na escuta do login; tente de novo".into(),
                         );
                     }
                     continue;
                 }
                 let (title, body) = if params.contains_key("code") {
-                    ("Login concluído", "Pode fechar esta aba e voltar ao TomadaSmart.")
+                    (
+                        "Login concluído",
+                        "Pode fechar esta aba e voltar ao TomadaSmart.",
+                    )
                 } else {
-                    ("Login não concluído", "Volte ao TomadaSmart e tente de novo.")
+                    (
+                        "Login não concluído",
+                        "Volte ao TomadaSmart e tente de novo.",
+                    )
                 };
                 let html = format!(
                     "<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\">\
@@ -548,11 +570,10 @@ async fn login_google(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
     app.opener()
         .open_url(&auth_url, None::<&str>)
         .map_err(|e| format!("não consegui abrir o navegador: {e}"))?;
-    let code = tauri::async_runtime::spawn_blocking(move || {
-        wait_oauth_callback(listener, oauth_state)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let code =
+        tauri::async_runtime::spawn_blocking(move || wait_oauth_callback(listener, oauth_state))
+            .await
+            .map_err(|e| e.to_string())??;
 
     let mut form: Vec<(&str, &str)> = vec![
         ("client_id", client_id),
@@ -565,8 +586,14 @@ async fn login_google(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         form.push(("client_secret", secret));
     }
     let google = post_form("https://oauth2.googleapis.com/token", &form).await?;
-    let access = google.get("access_token").and_then(|v| v.as_str()).unwrap_or("");
-    let id_token_google = google.get("id_token").and_then(|v| v.as_str()).unwrap_or("");
+    let access = google
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let id_token_google = google
+        .get("id_token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if access.is_empty() && id_token_google.is_empty() {
         return Err("o Google não devolveu token de acesso".into());
     }
@@ -598,10 +625,20 @@ async fn login_google(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
             Err(e) => last_err = e,
         }
     }
-    let session = session.ok_or_else(|| format!("o Firebase recusou a credencial do Google ({last_err})"))?;
-    let uid = session.get("localId").and_then(|v| v.as_str()).unwrap_or("");
-    let refresh = session.get("refreshToken").and_then(|v| v.as_str()).unwrap_or("");
-    let id_token = session.get("idToken").and_then(|v| v.as_str()).unwrap_or("");
+    let session =
+        session.ok_or_else(|| format!("o Firebase recusou a credencial do Google ({last_err})"))?;
+    let uid = session
+        .get("localId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let refresh = session
+        .get("refreshToken")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let id_token = session
+        .get("idToken")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if uid.is_empty() || refresh.is_empty() || id_token.is_empty() {
         return Err("o Firebase respondeu sem sessão completa".into());
     }
@@ -611,11 +648,38 @@ async fn login_google(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         .and_then(|s| s.parse().ok())
         .unwrap_or(3600);
     let _auth_guard = state.auth_lock.lock().map_err(|_| "estado interno")?;
+    // Troca de conta sem logout (sessão expirada → entrar com
+    // outra conta, prompt=select_account): fila de jogos/foto,
+    // chave SteamGridDB, senha do Hello, cache e cofre são da
+    // conta anterior e não podem subir/aparecer na nova. Detecta
+    // pela sessão anterior ou pelo dono do arquivo de
+    // configurações (a sessão pode já ter sido limpa na expiração).
+    let previous_uid = load_session().ok().flatten().map(|s| s.uid);
+    let settings_owner = state.desktop.snapshot().0.owner_uid_hash;
+    let account_changed = previous_uid
+        .as_deref()
+        .map(|previous| previous != uid)
+        .unwrap_or(false)
+        || settings_owner
+            .as_deref()
+            .map(|owner| owner != desktop_data::uid_hash(uid))
+            .unwrap_or(false);
+    if account_changed {
+        clear_account_local_state(&state);
+    }
     state.auth_generation.fetch_add(1, Ordering::SeqCst);
     save_session(&Session {
         uid: uid.to_string(),
-        email: session.get("email").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        name: session.get("displayName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        email: session
+            .get("email")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        name: session
+            .get("displayName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
         refresh_token: refresh.to_string(),
     })?;
     *state.id_token.lock().map_err(|_| "estado interno")? =
@@ -623,27 +687,64 @@ async fn login_google(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
     Ok(())
 }
 
-#[tauri::command]
-fn logout(state: State<'_, AppState>) {
-    let _auth_guard = state.auth_lock.lock().ok();
-    state.auth_generation.fetch_add(1, Ordering::SeqCst);
+/// Estado local que é da CONTA, não do PC: cofre desbloqueado,
+/// fila/sessão do detector, marcadores/miniaturas de foto, chave
+/// pessoal do SteamGridDB, senha do Hello e cache do histórico.
+/// Limpar em logout E em troca de conta sem logout (sessão
+/// expirada → outra conta): nada coletado numa conta sobe ou
+/// aparece na seguinte neste PC.
+fn clear_account_local_state(state: &AppState) {
     state.vault.lock();
-    // Detector de jogo é opt-in do dono da conta: sair desliga e
-    // apaga a fila local, para nada coletado nesta conta subir
-    // para a próxima que entrar neste PC.
     state.games.clear_for_logout();
-    // Foto do jogo: marcadores/miniaturas pendentes e a chave
-    // pessoal do SteamGridDB também não passam p/ outra conta.
     state.art.clear_for_logout();
     clear_sgdb_key();
     state.sgdb_key_known.store(false, Ordering::Relaxed);
-    // Sair da conta também esquece a senha do Hello neste PC:
-    // outra conta não herda o segredo da anterior.
     vault::hello_forget();
+    state.dashboard_cache.clear();
+}
+
+#[tauri::command]
+async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    // Detector desligado pelo logout sobe antes de apagar a sessão
+    // (carimbo novo): sem isso, o documento da nuvem com o detector
+    // ligado ressuscitaria o opt-in no próximo login neste PC.
+    // Offline, o arquivo local já está desligado e mais novo que a
+    // nuvem — o próximo login empurra o local em vez de aplicar o
+    // remoto. Prazo curto: sair da conta não espera a rede.
+    // Amarra o arquivo à conta que está saindo mesmo se ela nunca
+    // sincronizou: a próxima conta neste PC não herda nem sobe a
+    // configuração da anterior (ver reset_for_new_owner).
+    if let Some(session) = load_session().ok().flatten() {
+        state
+            .desktop
+            .adopt_owner(&desktop_data::uid_hash(&session.uid));
+    }
+    let patch = desktop_data::DesktopSettingsPatch {
+        game_detector_enabled: Some(false),
+        ..Default::default()
+    };
+    if let Ok((settings, changed)) = state.desktop.apply_local_patch(&patch, now_ms()) {
+        let (_, _, dirty, _) = state.desktop.snapshot();
+        if changed || dirty {
+            if let Ok((uid, token)) = ensure_id_token(&state).await {
+                if push_desktop_settings(&uid, &token, &settings, Duration::from_secs(4))
+                    .await
+                    .is_ok()
+                {
+                    state.desktop.mark_synced(settings.updated_at_ms);
+                }
+            }
+        }
+    }
+    let _ = &app;
+    let _auth_guard = state.auth_lock.lock().ok();
+    state.auth_generation.fetch_add(1, Ordering::SeqCst);
+    clear_account_local_state(&state);
     clear_session();
     if let Ok(mut cache) = state.id_token.lock() {
         *cache = None;
     }
+    Ok(())
 }
 
 async fn ensure_id_token(state: &AppState) -> Result<(String, String), String> {
@@ -669,8 +770,10 @@ async fn ensure_id_token(state: &AppState) -> Result<(String, String), String> {
     )
     .await
     .map_err(|e| {
-        if e.contains("TOKEN_EXPIRED") || e.contains("INVALID_REFRESH_TOKEN")
-            || e.contains("USER_DISABLED") || e.contains("USER_NOT_FOUND")
+        if e.contains("TOKEN_EXPIRED")
+            || e.contains("INVALID_REFRESH_TOKEN")
+            || e.contains("USER_DISABLED")
+            || e.contains("USER_NOT_FOUND")
         {
             // Só limpa se ainda é a mesma conta/geração.
             if state.auth_generation.load(Ordering::SeqCst) == generation {
@@ -681,7 +784,10 @@ async fn ensure_id_token(state: &AppState) -> Result<(String, String), String> {
             e
         }
     })?;
-    let id_token = renewed.get("id_token").and_then(|v| v.as_str()).unwrap_or("");
+    let id_token = renewed
+        .get("id_token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if id_token.is_empty() {
         return Err("o Firebase não renovou a sessão".into());
     }
@@ -714,7 +820,7 @@ async fn ensure_id_token(state: &AppState) -> Result<(String, String), String> {
     Ok((session.uid, id_token.to_string()))
 }
 
-// ---------- Firestore (somente GET, whitelist de campos) ----------
+// ---------- Firestore (whitelist de campos; escritas só-dono) ----------
 
 fn firestore_base(uid: &str) -> String {
     format!(
@@ -803,13 +909,18 @@ async fn fetch_dashboard(
     state: State<'_, AppState>,
     recent_days: Option<Vec<String>>,
 ) -> Result<Value, String> {
+    let full_read = recent_days.as_ref().map(|d| d.is_empty()).unwrap_or(true);
     let recent_days: Vec<String> = recent_days
         .unwrap_or_default()
         .into_iter()
         .filter(|d| {
             d.len() == 10
                 && d.bytes().enumerate().all(|(i, b)| {
-                    if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() }
+                    if i == 4 || i == 7 {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_digit()
+                    }
                 })
         })
         .take(3)
@@ -826,10 +937,7 @@ async fn fetch_dashboard(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let mut synced_at: u64 = raw
-        .get("updatedAtMs")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
+    let mut synced_at: u64 = raw.get("updatedAtMs").and_then(|v| v.as_u64()).unwrap_or(0);
     let settings = json!({
         "visualTheme": raw.get("visualTheme").cloned().unwrap_or(Value::Null),
         "billingCycleDay": raw.get("billingCycleDay").cloned().unwrap_or(json!(1)),
@@ -843,14 +951,30 @@ async fn fetch_dashboard(
     if let Some(json_str) = raw.get("devicesJson").and_then(|v| v.as_str()) {
         if let Ok(arr) = serde_json::from_str::<Vec<Value>>(json_str) {
             for item in arr.into_iter().take(50) {
-                let hash = item.get("hash").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let hash = item
+                    .get("hash")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 if hash.is_empty() {
                     continue;
                 }
                 devices.push(DeviceMeta {
                     hash,
-                    name: item.get("name").and_then(|v| v.as_str()).unwrap_or("Tomada").chars().take(80).collect(),
-                    icon: item.get("icon").and_then(|v| v.as_str()).unwrap_or("🔌").chars().take(8).collect(),
+                    name: item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Tomada")
+                        .chars()
+                        .take(80)
+                        .collect(),
+                    icon: item
+                        .get("icon")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("🔌")
+                        .chars()
+                        .take(8)
+                        .collect(),
                 });
             }
         }
@@ -859,7 +983,11 @@ async fn fetch_dashboard(
     if legacy_only {
         devices.push(DeviceMeta {
             hash: String::new(),
-            name: raw.get("plugName").and_then(|v| v.as_str()).unwrap_or("Tomada").to_string(),
+            name: raw
+                .get("plugName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Tomada")
+                .to_string(),
             icon: "🔌".to_string(),
         });
     }
@@ -882,8 +1010,11 @@ async fn fetch_dashboard(
             let mut sums = Vec::new();
             let mut hist = Vec::new();
             for day in &recent_days {
-                if let Some(doc) =
-                    get_json(&format!("{base}/dailySummaries{suffix}/{day}"), Some(&token)).await?
+                if let Some(doc) = get_json(
+                    &format!("{base}/dailySummaries{suffix}/{day}"),
+                    Some(&token),
+                )
+                .await?
                 {
                     sums.push(fs_fields(&doc));
                 }
@@ -895,7 +1026,11 @@ async fn fetch_dashboard(
             }
             (sums, hist)
         };
-        if !dev.hash.is_empty() && dev.hash == legacy_hash && summaries.is_empty() && history.is_empty() {
+        if !dev.hash.is_empty()
+            && dev.hash == legacy_hash
+            && summaries.is_empty()
+            && history.is_empty()
+        {
             summaries = list_collection(&format!("{base}/dailySummaries"), &token).await?;
             history = list_collection(&format!("{base}/historyDays"), &token).await?;
         }
@@ -908,10 +1043,20 @@ async fn fetch_dashboard(
             // Whitelist do resumo (SummarySync.buildSummaryJson).
             let mut item = serde_json::Map::new();
             for key in [
-                "dia", "parcial", "kwh_estimado", "custo_estimado_brl", "tarifa_brl_kwh",
-                "bandeira", "potencia_media_observada_w", "potencia_maxima_registrada_w",
-                "tempo_uso_ativo_min", "tempo_standby_min", "tempo_observado_min",
-                "leituras", "gerado_em", "updatedAtMs",
+                "dia",
+                "parcial",
+                "kwh_estimado",
+                "custo_estimado_brl",
+                "tarifa_brl_kwh",
+                "bandeira",
+                "potencia_media_observada_w",
+                "potencia_maxima_registrada_w",
+                "tempo_uso_ativo_min",
+                "tempo_standby_min",
+                "tempo_observado_min",
+                "leituras",
+                "gerado_em",
+                "updatedAtMs",
             ] {
                 if let Some(v) = s.get(key) {
                     item.insert(key.to_string(), v.clone());
@@ -922,7 +1067,9 @@ async fn fetch_dashboard(
             }
         }
         out_summaries.sort_by(|a, b| {
-            a.get("dia").and_then(|v| v.as_str()).cmp(&b.get("dia").and_then(|v| v.as_str()))
+            a.get("dia")
+                .and_then(|v| v.as_str())
+                .cmp(&b.get("dia").and_then(|v| v.as_str()))
         });
 
         let mut samples: Vec<Value> = Vec::new();
@@ -983,7 +1130,10 @@ async fn fetch_dashboard(
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .unwrap_or(Value::Null);
     let pick_bool = |obj: &Value, key: &str| -> Value {
-        obj.get(key).and_then(|v| v.as_bool()).map(|b| json!(b)).unwrap_or(Value::Null)
+        obj.get(key)
+            .and_then(|v| v.as_bool())
+            .map(|b| json!(b))
+            .unwrap_or(Value::Null)
     };
     let pick_num = |obj: &Value, key: &str| -> Value {
         match obj.get(key) {
@@ -1069,13 +1219,22 @@ async fn fetch_dashboard(
         synced_at = synced_at.max(u);
     }
 
-    Ok(json!({
+    let dashboard = json!({
         "partial": !recent_days.is_empty(),
         "syncedAtMs": if synced_at > 0 { json!(synced_at) } else { Value::Null },
         "settings": settings,
         "devices": out_devices,
         "batch": batch,
-    }))
+    });
+    // Cache local do último dashboard BOM (só leitura completa;
+    // a leve é mesclada no frontend e cacheada já mesclada).
+    // Leitura vazia não sobrescreve — ver desktop_data.rs.
+    if full_read {
+        state
+            .dashboard_cache
+            .save_if_good(&uid, &dashboard, now_ms());
+    }
+    Ok(dashboard)
 }
 
 // ---------- atualização dentro do app (mesma release do Android) ----------
@@ -1161,9 +1320,7 @@ fn version_label(parts: (u64, u64, u64)) -> String {
 }
 
 fn expected_asset_url(tag: &str, name: &str) -> String {
-    format!(
-        "https://github.com/niscofer/tomadasmart-releases/releases/download/{tag}/{name}"
-    )
+    format!("https://github.com/niscofer/tomadasmart-releases/releases/download/{tag}/{name}")
 }
 
 fn release_asset<'a>(latest: &'a Value, name: &str) -> Option<&'a Value> {
@@ -1205,8 +1362,8 @@ fn parse_pending_update(latest: &Value) -> Result<Option<PendingUpdate>, String>
         .ok_or("a release mais recente não informou a versão")?;
     let version_parts = parse_version(tag)
         .ok_or_else(|| format!("versão da release em formato inesperado: {tag}"))?;
-    let current_parts = parse_version(env!("CARGO_PKG_VERSION"))
-        .ok_or("versão instalada em formato inesperado")?;
+    let current_parts =
+        parse_version(env!("CARGO_PKG_VERSION")).ok_or("versão instalada em formato inesperado")?;
     if version_parts <= current_parts {
         return Ok(None);
     }
@@ -1214,9 +1371,7 @@ fn parse_pending_update(latest: &Value) -> Result<Option<PendingUpdate>, String>
     let expected_tag = format!("v{version}");
     let expected_tag_patch = format!("v{version}.0");
     if tag != expected_tag && tag != expected_tag_patch {
-        return Err(format!(
-            "tag da release fora do padrão combinado: {tag}"
-        ));
+        return Err(format!("tag da release fora do padrão combinado: {tag}"));
     }
 
     let (installer_name, checksum_name) = update_asset_names(tag).ok_or_else(|| {
@@ -1272,9 +1427,7 @@ fn parse_pending_update(latest: &Value) -> Result<Option<PendingUpdate>, String>
             .get("digest")
             .and_then(Value::as_str)
             .and_then(|value| value.strip_prefix("sha256:"))
-            .filter(|hash| {
-                hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit())
-            })
+            .filter(|hash| hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
             .ok_or("asset da release sem digest SHA-256 da API; atualização recusada")?;
         Ok(digest.to_ascii_lowercase())
     };
@@ -1287,9 +1440,7 @@ fn parse_pending_update(latest: &Value) -> Result<Option<PendingUpdate>, String>
         .get("html_url")
         .and_then(Value::as_str)
         .filter(|url| {
-            *url == format!(
-                "https://github.com/niscofer/tomadasmart-releases/releases/tag/{tag}"
-            )
+            *url == format!("https://github.com/niscofer/tomadasmart-releases/releases/tag/{tag}")
         })
         .unwrap_or(RELEASES_URL)
         .to_string();
@@ -1383,8 +1534,7 @@ async fn fetch_latest_release() -> Result<Value, String> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes)
-        .map_err(|_| "resposta da release em formato inesperado".into())
+    serde_json::from_slice(&bytes).map_err(|_| "resposta da release em formato inesperado".into())
 }
 
 async fn fetch_pending_update() -> Result<Option<PendingUpdate>, String> {
@@ -1398,9 +1548,7 @@ async fn check_update(state: State<'_, AppState>) -> Result<Value, String> {
         return Err("já há uma atualização em andamento".into());
     }
     let pending = fetch_pending_update().await?;
-    let current = version_label(
-        parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((3, 0, 0)),
-    );
+    let current = version_label(parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((3, 0, 0)));
     match pending {
         Some(update) => {
             let result = json!({
@@ -1585,9 +1733,9 @@ async fn install_pending_update(
 
         // Reconfere a release no clique de instalar: se ela mudou desde a
         // tela de confirmação, para e pede uma nova confirmação.
-        let fresh = fetch_pending_update().await?.ok_or(
-            "a atualização não está mais disponível; procure de novo",
-        )?;
+        let fresh = fetch_pending_update()
+            .await?
+            .ok_or("a atualização não está mais disponível; procure de novo")?;
         if fresh != expected {
             *state
                 .pending_update
@@ -1630,8 +1778,7 @@ async fn install_pending_update(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ =
-                std::fs::set_permissions(&update_dir, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(&update_dir, std::fs::Permissions::from_mode(0o700));
         }
         let installer_path = update_dir.join(&expected.installer_name);
         let cleanup = |path: &std::path::Path| {
@@ -1666,9 +1813,7 @@ async fn install_pending_update(
                 downloaded = downloaded
                     .checked_add(chunk.len() as u64)
                     .ok_or("download grande demais")?;
-                if downloaded > expected.installer_size
-                    || downloaded > UPDATE_MAX_INSTALLER_BYTES
-                {
+                if downloaded > expected.installer_size || downloaded > UPDATE_MAX_INSTALLER_BYTES {
                     return Err("download maior que o instalador anunciado na release".into());
                 }
                 file.write_all(&chunk)
@@ -1687,7 +1832,12 @@ async fn install_pending_update(
             if downloaded != expected.installer_size {
                 return Err("download incompleto; nada foi instalado".into());
             }
-            send_update_progress(&on_progress, "verifying", downloaded, expected.installer_size);
+            send_update_progress(
+                &on_progress,
+                "verifying",
+                downloaded,
+                expected.installer_size,
+            );
             let actual_hash = format!("{:x}", hasher.finalize());
             if actual_hash != expected_hash {
                 return Err(
@@ -1727,16 +1877,16 @@ async fn install_pending_update(
             Ok(bytes) => bytes,
             Err(error) => {
                 cleanup(&installer_path);
-                return Err(format!("não consegui reler o instalador conferido: {error}"));
+                return Err(format!(
+                    "não consegui reler o instalador conferido: {error}"
+                ));
             }
         };
         if on_disk.len() as u64 != expected.installer_size
             || format!("{:x}", Sha256::digest(&on_disk)) != expected.installer_digest
         {
             cleanup(&installer_path);
-            return Err(
-                "instalador no disco diferente do conferido; nada foi instalado".into(),
-            );
+            return Err("instalador no disco diferente do conferido; nada foi instalado".into());
         }
         drop(on_disk);
 
@@ -1747,6 +1897,10 @@ async fn install_pending_update(
             expected.installer_size,
         );
         let message = install_verified_package(&installer_path, &expected)?;
+        // No Windows o NSIS acabou de abrir a partir deste arquivo:
+        // não apagar por baixo dele (cleanup_old_update_dirs recolhe
+        // a pasta temporária numa abertura futura).
+        #[cfg(not(target_os = "windows"))]
         cleanup(&installer_path);
 
         // Fecha esta instância: no Windows o NSIS substitui os
@@ -1766,17 +1920,37 @@ async fn install_pending_update(
     }
 }
 
+/// Argumentos do instalador NSIS na atualização interna.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const NSIS_UPDATE_ARGS: [&str; 1] = ["/UPDATE"];
+
 /// Passo final, já com o pacote conferido por tamanho e SHA-256.
+///
+/// `/UPDATE` é OBRIGATÓRIO: sem ele, o template NSIS do Tauri trata
+/// a abertura como reinstalação, pede para desinstalar a versão
+/// antiga e o desinstalador apaga os dados do app
+/// (`%APPDATA%\<identifier>` — configurações, fila do detector,
+/// cache — e `%LOCALAPPDATA%\<identifier>` — WebView/localStorage).
+/// Era assim que atualizar pelo app fazia tema, toggles e o
+/// histórico sumirem (a sessão no cofre do sistema sobrevivia).
+/// Em modo `/UPDATE` o template preserva os dados do app e não
+/// pede desinstalação. Escolha deliberada de NÃO usar `/P`
+/// (passivo) nem `/S` (silencioso): o instalador visível mostra o
+/// progresso e a tela final para reabrir o app, e qualquer aviso
+/// do SmartScreen aparece para a pessoa decidir. E NUNCA
+/// `/DELETEAPPDATA`: apagar dados é só desinstalação manual com a
+/// caixa marcada pela pessoa.
 #[cfg(target_os = "windows")]
 fn install_verified_package(
     installer_path: &std::path::Path,
     expected: &PendingUpdate,
 ) -> Result<String, String> {
     std::process::Command::new(installer_path)
+        .args(NSIS_UPDATE_ARGS)
         .spawn()
         .map_err(|e| format!("não consegui abrir o instalador conferido: {e}"))?;
     Ok(format!(
-        "Instalador da v{} conferido por SHA-256 e aberto. Este app vai fechar para a instalação continuar.",
+        "Instalador da v{} conferido por SHA-256 e aberto em modo de atualização: seus dados e configurações são mantidos. Este app vai fechar para a instalação continuar.",
         expected.version
     ))
 }
@@ -1855,9 +2029,7 @@ fn install_verified_package(
                     random_urlsafe(9)?
                 ));
                 let replaced = write_verified_staging(installer_path, &staging, expected)
-                    .and_then(|()| {
-                        std::fs::rename(&staging, &target).map_err(|e| e.to_string())
-                    });
+                    .and_then(|()| std::fs::rename(&staging, &target).map_err(|e| e.to_string()));
                 match replaced {
                     Ok(()) => {
                         return Ok(format!(
@@ -1886,11 +2058,17 @@ fn install_verified_package(
         random_urlsafe(9)?
     ));
     write_verified_staging(installer_path, &staging, expected).map_err(|e| {
-        format!("não consegui salvar o AppImage conferido em {}: {e}", dest.display())
+        format!(
+            "não consegui salvar o AppImage conferido em {}: {e}",
+            dest.display()
+        )
     })?;
     std::fs::rename(&staging, &dest).map_err(|e| {
         let _ = std::fs::remove_file(&staging);
-        format!("não consegui salvar o AppImage conferido em {}: {e}", dest.display())
+        format!(
+            "não consegui salvar o AppImage conferido em {}: {e}",
+            dest.display()
+        )
     })?;
     let reason = if replace_error.is_empty() {
         String::new()
@@ -2000,10 +2178,7 @@ mod update_tests {
         let (name, _) = update_asset_names("v3.1").expect("plataforma com update");
         let text = format!("{hash}  {name}\n");
         assert_eq!(parse_sha256sums(&text, &name), Some(hash));
-        assert_eq!(
-            parse_sha256sums(&text, "outro.exe"),
-            None
-        );
+        assert_eq!(parse_sha256sums(&text, "outro.exe"), None);
         let duplicated = format!("{text}{text}");
         assert_eq!(
             parse_sha256sums(&duplicated, "TomadaSmart-Windows-v3.1-setup.exe"),
@@ -2058,8 +2233,7 @@ mod update_tests {
         assert!(parse_pending_update(&too_big).is_err());
 
         let (old_name, _) = update_asset_names("v2.0").expect("plataforma com update");
-        let downgrade =
-            release_fixture("v2.0", &expected_asset_url("v2.0", &old_name), 1234);
+        let downgrade = release_fixture("v2.0", &expected_asset_url("v2.0", &old_name), 1234);
         assert!(parse_pending_update(&downgrade).unwrap().is_none());
     }
 
@@ -2082,22 +2256,33 @@ mod update_tests {
     }
 
     #[test]
+    fn nsis_update_args_preserve_app_data() {
+        // Sem /UPDATE o NSIS pede desinstalar e apaga os dados do
+        // app; /DELETEAPPDATA, /S e /P também não entram aqui.
+        assert_eq!(NSIS_UPDATE_ARGS, ["/UPDATE"]);
+        for forbidden in ["/DELETEAPPDATA", "/S", "/P"] {
+            assert!(!NSIS_UPDATE_ARGS.contains(&forbidden));
+        }
+    }
+
+    #[test]
     fn download_url_allowlist() {
-        assert!(validate_download_url(
-            &reqwest::Url::parse("https://github.com/a/b").unwrap()
-        ).is_ok());
-        assert!(validate_download_url(
-            &reqwest::Url::parse("https://example.com/a").unwrap()
-        ).is_err());
-        assert!(validate_download_url(
-            &reqwest::Url::parse("https://github.com:8443/a").unwrap()
-        ).is_err());
-        assert!(validate_download_url(
-            &reqwest::Url::parse("https://user@github.com/a").unwrap()
-        ).is_err());
+        assert!(
+            validate_download_url(&reqwest::Url::parse("https://github.com/a/b").unwrap()).is_ok()
+        );
+        assert!(
+            validate_download_url(&reqwest::Url::parse("https://example.com/a").unwrap()).is_err()
+        );
+        assert!(
+            validate_download_url(&reqwest::Url::parse("https://github.com:8443/a").unwrap())
+                .is_err()
+        );
+        assert!(
+            validate_download_url(&reqwest::Url::parse("https://user@github.com/a").unwrap())
+                .is_err()
+        );
     }
 }
-
 
 #[tauri::command]
 fn open_external(app: AppHandle, url: String) -> Result<(), String> {
@@ -2137,8 +2322,19 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) {
-    state.close_to_tray.store(enabled, Ordering::Relaxed);
+fn set_close_to_tray(app: AppHandle, state: State<'_, AppState>, enabled: bool) {
+    let patch = desktop_data::DesktopSettingsPatch {
+        close_to_tray: Some(enabled),
+        ..Default::default()
+    };
+    if let Ok((settings, changed)) = state.desktop.apply_local_patch(&patch, now_ms()) {
+        apply_settings_runtime(&app, &settings);
+        if changed {
+            schedule_desktop_settings_sync(app, 800, 0);
+        }
+    } else {
+        state.close_to_tray.store(enabled, Ordering::Relaxed);
+    }
 }
 
 /// Mostra a janela principal, recriando-a se ela foi destruída ao
@@ -2155,16 +2351,12 @@ fn show_main(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    let built = WebviewWindowBuilder::new(
-        app,
-        "main",
-        WebviewUrl::App("index.html".into()),
-    )
-    .title("TomadaSmart")
-    .inner_size(1120.0, 820.0)
-    .min_inner_size(760.0, 560.0)
-    .center()
-    .build();
+    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("TomadaSmart")
+        .inner_size(1120.0, 820.0)
+        .min_inner_size(760.0, 560.0)
+        .center()
+        .build();
     if let Ok(window) = built {
         // Fechar-para-bandeja da janela recriada vem do handler
         // global em run() (vale p/ toda janela): registrar outro
@@ -2195,6 +2387,335 @@ fn go_to_tray(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.destroy();
     }
+}
+
+// ---------- configurações do desktop (arquivo local + nuvem) ----------
+//
+// Fonte da verdade local: desktop-settings.json no app_data_dir
+// (desktop_data.rs). O localStorage do WebView é só espelho de
+// abertura — atualizar/reinstalar não apaga mais tema e toggles.
+// Sincronização: users/{uid}/desktopSettings/app, só campos
+// não-secretos (whitelist), last-write-wins por updatedAtMs.
+// Segredo nenhum sobe: sessão, chave SteamGridDB, senha do cofre
+// e chaves da Tuya continuam fora daqui.
+
+/// Aplica as preferências no runtime: bandeja, detector e foto de
+/// jogo executam nos estados próprios (games.rs/game_art.rs); a
+/// preferência mora no arquivo de configurações e é aplicada neles
+/// — uma fonte só, sem divergir entre os três arquivos.
+fn apply_settings_runtime(app: &AppHandle, settings: &desktop_data::DesktopSettings) {
+    let state = app.state::<AppState>();
+    // Configuração de outra conta (troca sem logout, sync ainda
+    // não reconciliou) não executa sob a conta atual: detector/
+    // foto/bandeja do dono anterior não ligam aqui. O sync reseta
+    // p/ o dono novo e aplica de novo já reconciliado.
+    if let (Some(owner), Some(session)) = (
+        settings.owner_uid_hash.as_deref(),
+        load_session().ok().flatten(),
+    ) {
+        if owner != desktop_data::uid_hash(&session.uid) {
+            return;
+        }
+    }
+    state
+        .close_to_tray
+        .store(settings.close_to_tray, Ordering::Relaxed);
+    if settings.game_detector_enabled != state.games.is_enabled() {
+        state.games.set_enabled(settings.game_detector_enabled);
+        if settings.game_detector_enabled {
+            spawn_game_detector(app.clone());
+        } else {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                flush_game_events(&handle).await;
+            });
+        }
+    }
+    if settings.game_art_enabled != state.art.is_enabled() {
+        state.art.set_enabled(settings.game_art_enabled);
+        if settings.game_art_enabled {
+            enqueue_current_game_art(&state);
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                process_game_art(&handle).await;
+            });
+        }
+    }
+}
+
+async fn push_desktop_settings(
+    uid: &str,
+    token: &str,
+    settings: &desktop_data::DesktopSettings,
+    timeout: Duration,
+) -> Result<(), String> {
+    let masks = desktop_data::FIRESTORE_FIELD_PATHS
+        .iter()
+        .map(|f| format!("updateMask.fieldPaths={f}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let url = format!("{}/desktopSettings/app?{masks}", firestore_base(uid));
+    let resp = http_timeout(timeout)?
+        .patch(&url)
+        .bearer_auth(token)
+        .json(&json!({"fields": desktop_data::firestore_fields(settings)}))
+        .send()
+        .await
+        .map_err(|e| format!("rede: {}", e.without_url()))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("HTTP {}", resp.status().as_u16()))
+    }
+}
+
+/// Uma rodada de sincronização: baixa, decide last-write-wins,
+/// aplica o remoto mais novo ou sobe o local. Erro fica visível
+/// no diagnóstico (game_status_merged) e no status dos Ajustes.
+async fn sync_desktop_settings_once(app: &AppHandle) -> Result<Value, String> {
+    let state = app.state::<AppState>();
+    let generation = state.auth_generation.load(Ordering::SeqCst);
+    let result = async {
+        let (uid, token) = ensure_id_token(&state).await?;
+        let owner = desktop_data::uid_hash(&uid);
+        let (local, _, _, _) = state.desktop.snapshot();
+        // Arquivo de outra conta neste PC: não sobe para a conta
+        // nova nem ressuscita o detector dela. Volta ao padrão e
+        // baixa o documento da conta que entrou.
+        let local = match &local.owner_uid_hash {
+            Some(existing) if *existing != owner => {
+                // Estado local da conta anterior (fila de jogos/
+                // foto, chave, cache, cofre) não passa p/ a nova,
+                // mesmo se a troca não passou pelo login/logout.
+                clear_account_local_state(&state);
+                let reset = state.desktop.reset_for_new_owner(owner.clone(), true)?;
+                apply_settings_runtime(app, &reset);
+                reset
+            }
+            _ => {
+                state.desktop.adopt_owner(&owner);
+                state.desktop.snapshot().0
+            }
+        };
+        let doc = get_json(
+            &format!("{}/desktopSettings/app", firestore_base(&uid)),
+            Some(&token),
+        )
+        .await?;
+        let remote = doc
+            .as_ref()
+            .map(fs_fields)
+            .and_then(|fields| desktop_data::parse_remote(&fields, &local));
+        // Conta trocou no meio: nada desta rodada vale para a nova.
+        if state.auth_generation.load(Ordering::SeqCst) != generation {
+            return Err("sessão trocou durante a sincronização".to_string());
+        }
+        match desktop_data::merge_decision(&local, remote.as_ref()) {
+            desktop_data::MergeDecision::ApplyRemote => {
+                let mut remote = remote.expect("remoto presente");
+                remote.owner_uid_hash = Some(owner);
+                // Edição local durante o download vence o remoto:
+                // não atropela; agenda outra rodada p/ ela subir.
+                if state.desktop.apply_remote_if_unchanged(remote, &local)? {
+                    let applied = state.desktop.snapshot().0;
+                    apply_settings_runtime(app, &applied);
+                } else {
+                    schedule_desktop_settings_sync(app.clone(), 800, 0);
+                }
+            }
+            desktop_data::MergeDecision::PushLocal => {
+                // Empate divergente ou migração sem carimbo: carimbo
+                // novo para a outra máquina enxergar esta como a
+                // mais recente.
+                let tie = remote
+                    .as_ref()
+                    .map(|r| r.updated_at_ms == local.updated_at_ms)
+                    .unwrap_or(false);
+                let settings = if local.updated_at_ms == 0 {
+                    state.desktop.stamp_for_push(now_ms())
+                } else if tie {
+                    state.desktop.bump_for_push(now_ms())
+                } else {
+                    local.clone()
+                };
+                if state.auth_generation.load(Ordering::SeqCst) != generation {
+                    return Err("sessão trocou durante a sincronização".to_string());
+                }
+                push_desktop_settings(&uid, &token, &settings, Duration::from_secs(25)).await?;
+                state.desktop.mark_synced(settings.updated_at_ms);
+            }
+            desktop_data::MergeDecision::UpToDate => {
+                state.desktop.mark_synced(local.updated_at_ms);
+            }
+        }
+        Ok(state.desktop.status_json())
+    }
+    .await;
+    if let Err(e) = &result {
+        state
+            .desktop
+            .set_sync_error(format!("sincronização das configurações aguardando: {e}"));
+    }
+    result
+}
+
+/// Serializa rodadas (debounce/retry/login não brigam): quem chega
+/// com uma rodada ativa registra o pedido e espera o resultado.
+async fn sync_desktop_settings_serialized(app: &AppHandle) -> Result<Value, String> {
+    let state = app.state::<AppState>();
+    state
+        .settings_sync_requested
+        .fetch_add(1, Ordering::Relaxed);
+    if state.settings_sync_active.swap(true, Ordering::Relaxed) {
+        // Espera a rodada ativa (e a repetição dela) terminar.
+        for _ in 0..300 {
+            if !state.settings_sync_active.load(Ordering::Relaxed) {
+                break;
+            }
+            tauri::async_runtime::spawn(async {
+                tokio_sleep_ms(100).await;
+            })
+            .await
+            .ok();
+        }
+        let (_, _, _, sync_error) = state.desktop.snapshot();
+        if sync_error.is_empty() {
+            return Ok(state.desktop.status_json());
+        }
+        return Err(sync_error);
+    }
+    let mut result;
+    loop {
+        let seen = state.settings_sync_requested.load(Ordering::Relaxed);
+        result = sync_desktop_settings_once(app).await;
+        if state.settings_sync_requested.load(Ordering::Relaxed) == seen {
+            state.settings_sync_active.store(false, Ordering::Relaxed);
+            if state.settings_sync_requested.load(Ordering::Relaxed) == seen
+                || state.settings_sync_active.swap(true, Ordering::Relaxed)
+            {
+                break;
+            }
+        }
+    }
+    result
+}
+
+/// Sleep sem depender de tokio direto no crate: o runtime async
+/// do Tauri roda a future; std::thread dorme fora dele.
+async fn tokio_sleep_ms(ms: u64) {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        let _ = tx.send(());
+    });
+    let _ = tauri::async_runtime::spawn_blocking(move || rx.recv()).await;
+}
+
+/// Agenda sincronização com debounce; falha tenta de novo com
+/// espera crescente (15 s, 60 s, 5 min) e depois só na próxima
+/// mudança/login — sem martelar a rede nem esconder o erro.
+fn schedule_desktop_settings_sync(app: AppHandle, delay_ms: u64, attempt: u32) {
+    let state = app.state::<AppState>();
+    let generation = state
+        .settings_sync_requested
+        .fetch_add(1, Ordering::Relaxed)
+        + 1;
+    tauri::async_runtime::spawn(async move {
+        if delay_ms > 0 {
+            tokio_sleep_ms(delay_ms).await;
+        }
+        // Mudança mais nova agendou outra rodada: ela cuida.
+        let state = app.state::<AppState>();
+        if state.settings_sync_requested.load(Ordering::Relaxed) != generation {
+            return;
+        }
+        if sync_desktop_settings_serialized(&app).await.is_err() && attempt < 3 {
+            let (_, _, dirty, _) = state.desktop.snapshot();
+            if dirty {
+                let retry_ms = [15_000, 60_000, 300_000][attempt as usize];
+                schedule_desktop_settings_sync(app, retry_ms, attempt + 1);
+            }
+        }
+    });
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopSettingsMigration {
+    #[serde(flatten)]
+    patch: desktop_data::DesktopSettingsPatch,
+    #[serde(default)]
+    has_explicit: bool,
+}
+
+/// Lê as configurações do arquivo local. Na primeira carga (sem
+/// arquivo), o frontend manda o que estava no localStorage para
+/// migrar; depois o arquivo manda e o localStorage é só espelho.
+#[tauri::command]
+fn get_desktop_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    migration: Option<DesktopSettingsMigration>,
+) -> Result<Value, String> {
+    if let Some(migration) = migration {
+        let (_, existed, _, _) = state.desktop.snapshot();
+        if !existed {
+            let settings = state.desktop.migrate_if_absent(
+                &migration.patch,
+                migration.has_explicit,
+                now_ms(),
+            )?;
+            apply_settings_runtime(&app, &settings);
+            // Sem sessão não há para onde subir ainda; o login
+            // sincroniza. (Evita erro de sync na primeira abertura.)
+            if load_session().ok().flatten().is_some() {
+                schedule_desktop_settings_sync(app, 800, 0);
+            }
+        }
+    }
+    Ok(state.desktop.status_json())
+}
+
+#[tauri::command]
+fn set_desktop_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch: desktop_data::DesktopSettingsPatch,
+) -> Result<Value, String> {
+    let (settings, changed) = state.desktop.apply_local_patch(&patch, now_ms())?;
+    apply_settings_runtime(&app, &settings);
+    if changed {
+        schedule_desktop_settings_sync(app, 800, 0);
+    }
+    Ok(state.desktop.status_json())
+}
+
+/// Ao logar (ou restaurar a sessão): baixa e aplica o mais novo.
+#[tauri::command]
+async fn sync_desktop_settings(app: AppHandle) -> Result<Value, String> {
+    sync_desktop_settings_serialized(&app).await
+}
+
+/// Cache local do último dashboard bom da conta atual (histórico
+/// de hoje visível mesmo offline/leitura vazia, rotulado com a
+/// idade original). Sem login ou cache de outra conta: nada.
+#[tauri::command]
+fn get_cached_dashboard(state: State<'_, AppState>) -> Option<Value> {
+    let session = load_session().ok().flatten()?;
+    state.dashboard_cache.read_for(&session.uid)
+}
+
+/// O frontend cacheia o dashboard já mesclado (leitura leve +
+/// completa). O Rust revalida whitelist/tetos e só grava se for
+/// bom e não mais velho que o cache atual da mesma conta.
+#[tauri::command]
+fn cache_dashboard(state: State<'_, AppState>, dashboard: Value) -> bool {
+    let Some(session) = load_session().ok().flatten() else {
+        return false;
+    };
+    state
+        .dashboard_cache
+        .save_if_good(&session.uid, &dashboard, now_ms())
 }
 
 // ---------- detector local de jogo (opt-in) ----------
@@ -2256,7 +2777,9 @@ async fn flush_game_events_once(app: &AppHandle) {
         // anterior não grava na seguinte (a fila foi limpa no
         // logout e a geração mudou).
         if state.auth_generation.load(Ordering::SeqCst) != generation
-            || !state.games.contains_pending(&event.session.id, event.closing)
+            || !state
+                .games
+                .contains_pending(&event.session.id, event.closing)
         {
             return;
         }
@@ -2273,8 +2796,14 @@ async fn flush_game_events_once(app: &AppHandle) {
             "updatedAtMs": {"integerValue": now_ms().to_string()},
         });
         let masks = [
-            "kind", "gameName", "candidatesJson", "startMs", "endMs",
-            "platform", "schemaVersion", "updatedAtMs",
+            "kind",
+            "gameName",
+            "candidatesJson",
+            "startMs",
+            "endMs",
+            "platform",
+            "schemaVersion",
+            "updatedAtMs",
         ]
         .iter()
         .map(|f| format!("updateMask.fieldPaths={f}"))
@@ -2329,7 +2858,9 @@ fn enqueue_current_game_art(state: &AppState) -> bool {
         return false;
     }
     let sgdb_available = load_sgdb_key().is_some();
-    state.sgdb_key_known.store(sgdb_available, Ordering::Relaxed);
+    state
+        .sgdb_key_known
+        .store(sgdb_available, Ordering::Relaxed);
     state
         .art
         .enqueue(&open.game_name, &open.exe_path, None, sgdb_available)
@@ -2358,9 +2889,7 @@ async fn download_art_image(url: &str) -> Result<Vec<u8>, String> {
             env!("CARGO_PKG_VERSION")
         ))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5
-                || !game_art::allowed_art_url(attempt.url().as_str())
-            {
+            if attempt.previous().len() >= 5 || !game_art::allowed_art_url(attempt.url().as_str()) {
                 attempt.stop()
             } else {
                 attempt.follow()
@@ -2379,9 +2908,7 @@ async fn download_art_image(url: &str) -> Result<Vec<u8>, String> {
         // redirect p/ host fora da lista (status 3xx aqui, pois
         // o Policy::custom parou) tratamos: 3xx = permanente,
         // o destino não vai virar permitido no retry.
-        if (400..500).contains(&status) && status != 429
-            || (300..400).contains(&status)
-        {
+        if (400..500).contains(&status) && status != 429 || (300..400).contains(&status) {
             return Err(format!("permanente: foto do jogo: HTTP {status}"));
         }
         return Err(format!("foto do jogo: HTTP {status}"));
@@ -2522,10 +3049,7 @@ fn sgdb_error(error: &str) -> String {
 /// chave) p/ `users/{uid}/gameArt/{chave}`. Documento pequeno:
 /// JPEG ≤48 KiB em bytesValue, bem abaixo do teto de 1 MiB do
 /// Firestore. Separado da sessão: sessão não carrega foto.
-async fn sync_game_art_thumb(
-    app: &AppHandle,
-    work: &game_art::ArtWork,
-) -> Result<(), String> {
+async fn sync_game_art_thumb(app: &AppHandle, work: &game_art::ArtWork) -> Result<(), String> {
     if !game_art::valid_thumb_b64(&work.thumb_b64) {
         return Err("permanente: miniatura pendente inválida".into());
     }
@@ -2561,8 +3085,14 @@ async fn sync_game_art_thumb(
         "updatedAtMs": {"integerValue": now_ms().to_string()},
     });
     let masks = [
-        "gameName", "thumb", "mime", "width", "height", "source",
-        "schemaVersion", "updatedAtMs",
+        "gameName",
+        "thumb",
+        "mime",
+        "width",
+        "height",
+        "source",
+        "schemaVersion",
+        "updatedAtMs",
     ]
     .iter()
     .map(|f| format!("updateMask.fieldPaths={f}"))
@@ -2658,11 +3188,7 @@ async fn check_awaiting_answers(app: &AppHandle) {
             state.games.note_answer_check(&item.id, false);
             continue;
         }
-        let url = format!(
-            "{}/gameSessions/{}",
-            firestore_base(&uid),
-            pct(&item.id)
-        );
+        let url = format!("{}/gameSessions/{}", firestore_base(&uid), pct(&item.id));
         // Desligou no meio da conferência: para (a resposta
         // continua lá p/ quando religar).
         if !state.games.is_enabled() || !state.art.is_enabled() {
@@ -2690,16 +3216,11 @@ async fn check_awaiting_answers(app: &AppHandle) {
                 if state.auth_generation.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                if !answered_name.is_empty()
-                    && item.candidates.contains(&answered_name)
-                {
+                if !answered_name.is_empty() && item.candidates.contains(&answered_name) {
                     state.art.enqueue(
                         &answered_name,
                         &item.exe_path,
-                        games::discord_art_for_name(
-                            games::SNAPSHOT_JSON,
-                            &answered_name,
-                        ),
+                        games::discord_art_for_name(games::SNAPSHOT_JSON, &answered_name),
                         load_sgdb_key().is_some(),
                     );
                 }
@@ -2754,9 +3275,7 @@ async fn process_game_art(app: &AppHandle) {
             // 1. Capa local do Steam (sem rede).
             if !work.exe_path.is_empty() {
                 let roots = game_art::steam_roots();
-                if let Some(cover) =
-                    game_art::steam_cover_for_exe(&work.exe_path, &roots)
-                {
+                if let Some(cover) = game_art::steam_cover_for_exe(&work.exe_path, &roots) {
                     // Leitura com teto (não read() inteiro): capa
                     // trocada por arquivo gigante entre o metadata
                     // e a leitura não vira OOM na bandeja.
@@ -2806,24 +3325,17 @@ async fn process_game_art(app: &AppHandle) {
                 }
             }
             // 3. Ícone público do Discord CDN (snapshot embarcado).
-            if found.is_none()
-                && !interrupted
-                && state.games.is_enabled()
-                && state.art.is_enabled()
+            if found.is_none() && !interrupted && state.games.is_enabled() && state.art.is_enabled()
             {
-                let discord = work.discord.clone().or_else(|| {
-                    games::discord_art_for_name(
-                        games::SNAPSHOT_JSON,
-                        &work.game_name,
-                    )
-                });
+                let discord = work
+                    .discord
+                    .clone()
+                    .or_else(|| games::discord_art_for_name(games::SNAPSHOT_JSON, &work.game_name));
                 if let Some((id, hash)) = discord {
                     if let Some(url) = game_art::discord_icon_url(&id, &hash) {
                         match download_art_image(&url).await {
                             Ok(bytes) => {
-                                if let Ok(thumb) =
-                                    game_art::make_thumbnail(&bytes)
-                                {
+                                if let Ok(thumb) = game_art::make_thumbnail(&bytes) {
                                     found = Some((thumb, "discord"));
                                 }
                             }
@@ -2831,9 +3343,7 @@ async fn process_game_art(app: &AppHandle) {
                                 // 404/redirect p/ fora da lista é
                                 // definitivo: "sem foto", não
                                 // re-pedido ao Discord a cada 6 h.
-                                if transient_error.is_none()
-                                    && !art_error_is_permanent(&e)
-                                {
+                                if transient_error.is_none() && !art_error_is_permanent(&e) {
                                     transient_error = Some(e);
                                 }
                             }
@@ -2846,8 +3356,7 @@ async fn process_game_art(app: &AppHandle) {
                     state.art.set_thumb(&work.key, &thumb, source);
                     work.thumb_b64 = {
                         use base64::Engine;
-                        base64::engine::general_purpose::STANDARD
-                            .encode(&thumb.jpeg)
+                        base64::engine::general_purpose::STANDARD.encode(&thumb.jpeg)
                     };
                     work.width = thumb.width;
                     work.height = thumb.height;
@@ -2864,9 +3373,7 @@ async fn process_game_art(app: &AppHandle) {
                     if let Some(error) = transient_error {
                         state.art.mark_failed(&work.key, &error, 6 * 3600);
                     } else {
-                        state
-                            .art
-                            .mark_none(&work.key, tried_sgdb, sgdb_rejected);
+                        state.art.mark_none(&work.key, tried_sgdb, sgdb_rejected);
                     }
                     continue;
                 }
@@ -2875,10 +3382,7 @@ async fn process_game_art(app: &AppHandle) {
         // Antes de sincronizar, os dois toggles e a fila da
         // conta atual mandam: desligar/sair da conta durante a
         // busca não sobe foto depois (fica pendente local).
-        if !state.games.is_enabled()
-            || !state.art.is_enabled()
-            || !state.art.contains(&work.key)
-        {
+        if !state.games.is_enabled() || !state.art.is_enabled() || !state.art.contains(&work.key) {
             break;
         }
         match sync_game_art_thumb(app, &work).await {
@@ -2939,9 +3443,10 @@ fn spawn_game_detector(app: AppHandle) {
                 // Checagem leve: sem clonar a fila/miniaturas a
                 // cada varredura só p/ saber se há foto pendente.
                 let art_due = state.art.is_enabled()
-                    && (state.art.has_pending_work(
-                        state.sgdb_key_known.load(Ordering::Relaxed),
-                    ) || !games.awaiting_answers().is_empty());
+                    && (state
+                        .art
+                        .has_pending_work(state.sgdb_key_known.load(Ordering::Relaxed))
+                        || !games.awaiting_answers().is_empty());
                 if !games.pending_events().is_empty() || art_due {
                     // Fora da thread de varredura: cascata de
                     // foto/rede lenta (dezenas de segundos) não
@@ -2963,9 +3468,7 @@ fn spawn_game_detector(app: AppHandle) {
             // Desligar→ligar durante a saída: o spawn novo viu
             // `running` ainda true e desistiu; quem retoma é esta
             // thread, senão o detector ficava ligado sem varrer.
-            if !games.is_enabled()
-                || games.running.swap(true, Ordering::Relaxed)
-            {
+            if !games.is_enabled() || games.running.swap(true, Ordering::Relaxed) {
                 break;
             }
         }
@@ -2987,12 +3490,28 @@ fn game_status_merged(state: &AppState) -> Value {
             "sgdbKeyConfigured".into(),
             Value::Bool(state.sgdb_key_known.load(Ordering::Relaxed)),
         );
+        let (settings, _, settings_dirty, settings_sync_error) = state.desktop.snapshot();
+        obj.insert(
+            "desktopSettingsSyncError".into(),
+            Value::String(settings_sync_error),
+        );
+        obj.insert("desktopSettingsDirty".into(), Value::Bool(settings_dirty));
+        obj.insert(
+            "desktopSettingsUpdatedAtMs".into(),
+            json!(settings.updated_at_ms),
+        );
     }
     status
 }
 
 #[tauri::command]
-fn game_detector_status(state: State<'_, AppState>) -> Value {
+fn game_detector_status(app: AppHandle, state: State<'_, AppState>) -> Value {
+    // Watchdog: detector ligado sem thread varrendo (morreu/
+    // corrida de spawn) religa aqui — antes ficava "ligado"
+    // sem nunca detectar, sem erro nenhum na tela.
+    if state.games.is_enabled() && !state.games.running.load(Ordering::Relaxed) {
+        spawn_game_detector(app);
+    }
     game_status_merged(&state)
 }
 
@@ -3001,13 +3520,17 @@ fn game_detector_status(state: State<'_, AppState>) -> Value {
 /// o jogo atual, se houver.
 #[tauri::command]
 fn set_game_art(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Value {
-    state.art.set_enabled(enabled);
-    if enabled {
-        enqueue_current_game_art(&state);
-        let handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            process_game_art(&handle).await;
-        });
+    let patch = desktop_data::DesktopSettingsPatch {
+        game_art_enabled: Some(enabled),
+        ..Default::default()
+    };
+    if let Ok((settings, changed)) = state.desktop.apply_local_patch(&patch, now_ms()) {
+        apply_settings_runtime(&app, &settings);
+        if changed {
+            schedule_desktop_settings_sync(app, 800, 0);
+        }
+    } else {
+        state.art.set_enabled(enabled);
     }
     game_status_merged(&state)
 }
@@ -3038,13 +3561,38 @@ fn set_steamgriddb_key(
     Ok(game_status_merged(&state))
 }
 
+/// Jogo personalizado do dono (regra local nome+executável):
+/// cobre repack renomeado e jogo fora da lista interna.
+#[tauri::command]
+fn add_custom_game(state: State<'_, AppState>, name: String, exe: String) -> Result<Value, String> {
+    state.games.add_custom_game(&name, &exe)?;
+    Ok(game_status_merged(&state))
+}
+
+#[tauri::command]
+fn remove_custom_game(state: State<'_, AppState>, exe: String) -> Value {
+    state.games.remove_custom_game(&exe);
+    game_status_merged(&state)
+}
+
 #[tauri::command]
 fn set_game_detector(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Value {
-    state.games.set_enabled(enabled);
-    if enabled {
+    let patch = desktop_data::DesktopSettingsPatch {
+        game_detector_enabled: Some(enabled),
+        ..Default::default()
+    };
+    if let Ok((settings, changed)) = state.desktop.apply_local_patch(&patch, now_ms()) {
+        // apply_settings_runtime liga/desliga o detector (spawn ou
+        // flush do fechamento) a partir da preferência persistida.
+        apply_settings_runtime(&app, &settings);
+        if changed {
+            schedule_desktop_settings_sync(app, 800, 0);
+        }
+    } else if enabled {
+        state.games.set_enabled(true);
         spawn_game_detector(app);
     } else {
-        // Sem thread (já estava desligado): tenta subir o fechamento.
+        state.games.set_enabled(false);
         let app2 = app.clone();
         tauri::async_runtime::spawn(async move {
             flush_game_events(&app2).await;
@@ -3096,8 +3644,15 @@ pub fn run() {
             get_autostart,
             set_autostart,
             set_close_to_tray,
+            get_desktop_settings,
+            set_desktop_settings,
+            sync_desktop_settings,
+            get_cached_dashboard,
+            cache_dashboard,
             game_detector_status,
             set_game_detector,
+            add_custom_game,
+            remove_custom_game,
             set_game_art,
             set_steamgriddb_key,
             vault::vault_status,
@@ -3124,15 +3679,41 @@ pub fn run() {
                 app.state::<AppState>()
                     .sgdb_key_known
                     .store(load_sgdb_key().is_some(), Ordering::Relaxed);
+                // Configurações persistentes + cache do dashboard:
+                // detector/foto semeiam do estado real existente;
+                // havendo arquivo, ele manda (bandeja/detector/foto
+                // aplicados já, inclusive no autostart sem janela).
+                let state = app.state::<AppState>();
+                state
+                    .desktop
+                    .load(&dir, state.games.is_enabled(), state.art.is_enabled());
+                state.dashboard_cache.load(&dir);
+                let (settings, settings_exist, _, _) = state.desktop.snapshot();
+                // Sessão restaurada de outra conta que a do arquivo
+                // local: limpa o estado da anterior ANTES de aplicar
+                // qualquer preferência ou subir o detector dela.
+                let owner_mismatch = match (
+                    settings.owner_uid_hash.as_deref(),
+                    load_session().ok().flatten(),
+                ) {
+                    (Some(owner), Some(session)) => owner != desktop_data::uid_hash(&session.uid),
+                    _ => false,
+                };
+                if owner_mismatch {
+                    clear_account_local_state(&state);
+                } else if settings_exist {
+                    apply_settings_runtime(app.handle(), &settings);
+                }
+                // Sessão restaurada: reconcilia com a nuvem mesmo
+                // sem janela (autostart na bandeja). O frontend
+                // também sincroniza ao abrir e aplica o resultado.
+                if load_session().ok().flatten().is_some() {
+                    schedule_desktop_settings_sync(app.handle().clone(), 1500, 0);
+                }
             }
             if app.state::<AppState>().games.is_enabled() {
                 spawn_game_detector(app.handle().clone());
-            } else if !app
-                .state::<AppState>()
-                .games
-                .pending_events()
-                .is_empty()
-            {
+            } else if !app.state::<AppState>().games.pending_events().is_empty() {
                 // Fila de fechamento de uma sessão anterior com o
                 // detector já desligado: tenta subir mesmo assim,
                 // senão o registro ficava aberto no Firestore até
@@ -3145,11 +3726,18 @@ pub fn run() {
             // Auto-lock do cofre garantido no Rust: a cada minuto,
             // mesmo com a janela oculta/minimizada ou o timer da UI
             // estrangulado pelo WebKitGTK, cofre vencido (30 min) é
-            // bloqueado e zerado. Não depende do frontend.
+            // bloqueado e zerado. Não depende do frontend. A mesma
+            // cadência é o watchdog do detector: ligado sem thread
+            // varrendo (morreu na bandeja, sem ninguém abrir os
+            // Ajustes p/ o watchdog da tela) religa aqui.
             let lock_handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(60));
-                lock_handle.state::<AppState>().vault.is_unlocked_fresh();
+                let state = lock_handle.state::<AppState>();
+                state.vault.is_unlocked_fresh();
+                if state.games.is_enabled() && !state.games.running.load(Ordering::Relaxed) {
+                    spawn_game_detector(lock_handle.clone());
+                }
             });
             let show = MenuItem::with_id(app, "show", "Abrir o TomadaSmart", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
@@ -3228,9 +3816,7 @@ pub fn run() {
                 // pediu fechar-para-bandeja OU o detector de jogo
                 // está ligado — ele precisa do processo vivo, mas
                 // não da janela.
-                if state.close_to_tray.load(Ordering::Relaxed)
-                    || state.games.is_enabled()
-                {
+                if state.close_to_tray.load(Ordering::Relaxed) || state.games.is_enabled() {
                     api.prevent_close();
                     go_to_tray(window.app_handle());
                 }
