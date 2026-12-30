@@ -1,4 +1,4 @@
-// TomadaSmart desktop (Windows + Linux) v3.2 — frontend puro.
+// TomadaSmart desktop (Windows + Linux) v3.3 — frontend puro.
 // Sherlock: nenhum token passa por aqui. Login, cofre do sistema e leitura
 // do Firestore vivem no Rust; este arquivo só recebe dados já filtrados
 // (sem código de sincronização, sem chaves da Tuya) e desenha o painel.
@@ -22,6 +22,12 @@ var state = {
   platform: "", keyringLabel: "",
   theme: localStorage.getItem("ts-theme") || "",
   autoTheme: localStorage.getItem("ts-auto-theme") === "1",
+  // Configurações persistentes: o arquivo desktop-settings.json
+  // (Rust) manda; o localStorage acima é só espelho de abertura.
+  desktopSettings: null, settingsSyncError: "",
+  closeToTray: localStorage.getItem("ts-close-to-tray") === "1",
+  vaultLockHide: localStorage.getItem("ts-vault-lock-hide") !== "0",
+  fromCache: false, lastCachedSignature: "",
 };
 
 function invoke(cmd, args) {
@@ -57,7 +63,11 @@ function applyPlatform(platform, keyringLabel) {
   $("update-note").textContent =
     "O download vem da mesma release oficial do Android. Antes de " +
     "instalar, o app confere tamanho e SHA-256 do pacote " + p + ". " +
-    "Nada é baixado ou instalado sem a sua confirmação. " +
+    "Nada é baixado ou instalado sem a sua confirmação. Atualizar " +
+    "pelo app mantém seus dados e configurações neste computador; " +
+    "desinstalar manualmente marcando apagar os dados apaga o que " +
+    "está local, mas o histórico e as configurações sincronizadas " +
+    "voltam ao entrar na sua conta. " +
     (isWin
       ? "A atualização interna usa o instalador NSIS do usuário atual; " +
         "se você instalou pelo MSI, prefira o setup.exe nas próximas " +
@@ -111,13 +121,97 @@ function buildThemeGrid() {
     b.querySelector("span").textContent = t.sub;
     b.addEventListener("click", function () {
       state.theme = t.id; state.autoTheme = false;
-      localStorage.setItem("ts-theme", t.id);
-      localStorage.setItem("ts-auto-theme", "0");
       $("opt-auto-theme").checked = false;
       applyTheme(t.id);
+      saveDesktopSettings({ theme: t.id, autoTheme: false });
     });
     grid.appendChild(b);
   });
+}
+
+/* ---------- configurações persistentes (arquivo + nuvem) ---------- */
+/* O arquivo desktop-settings.json no Rust é a fonte da verdade;
+   o localStorage é só espelho para a primeira pintura. Na primeira
+   carga sem arquivo, os valores atuais do localStorage migram.
+   Ao logar, o Rust baixa users/{uid}/desktopSettings/app e aplica
+   o mais novo (last-write-wins); mudar aqui grava no arquivo já e
+   sobe com debounce/retry no Rust. Nenhum segredo entra nisso. */
+function mirrorSettingsToLocalStorage(settings) {
+  try {
+    localStorage.setItem("ts-theme", settings.theme || "");
+    localStorage.setItem("ts-auto-theme", settings.autoTheme ? "1" : "0");
+    localStorage.setItem("ts-close-to-tray", settings.closeToTray ? "1" : "0");
+    localStorage.setItem("ts-vault-lock-hide", settings.vaultLockHide ? "1" : "0");
+  } catch (e) { /* espelho é conveniência; o arquivo manda */ }
+}
+function renderDesktopSettingsStatus() {
+  var el = $("desktop-settings-status");
+  if (!el) return;
+  el.textContent = state.settingsSyncError
+    ? "Configurações salvas neste computador; " + state.settingsSyncError + "."
+    : "Tema e opções deste computador ficam salvos em arquivo local " +
+      "e sincronizados na sua conta (só opções, nenhum segredo): " +
+      "atualizar ou reinstalar não apaga.";
+}
+function applyDesktopSettings(status) {
+  if (!status || !status.settings) return;
+  var settings = status.settings;
+  state.desktopSettings = settings;
+  state.settingsSyncError = status.syncError || "";
+  state.theme = settings.theme || "";
+  state.autoTheme = !!settings.autoTheme;
+  state.closeToTray = !!settings.closeToTray;
+  state.vaultLockHide = settings.vaultLockHide !== false;
+  mirrorSettingsToLocalStorage(settings);
+  $("opt-auto-theme").checked = state.autoTheme;
+  $("opt-tray").checked = state.closeToTray;
+  $("opt-vault-lock-hide").checked = state.vaultLockHide;
+  $("opt-game-detector").checked = !!settings.gameDetectorEnabled;
+  $("opt-game-art").checked = settings.gameArtEnabled !== false;
+  applyTheme(currentThemeChoice());
+  renderDesktopSettingsStatus();
+}
+function saveDesktopSettings(patch) {
+  // Espelho otimista: a tela já reflete; o arquivo grava no Rust.
+  if (state.desktopSettings) {
+    Object.keys(patch).forEach(function (k) { state.desktopSettings[k] = patch[k]; });
+    mirrorSettingsToLocalStorage(state.desktopSettings);
+  }
+  if (!inTauri()) return Promise.resolve();
+  return invoke("set_desktop_settings", { patch: patch })
+    .then(applyDesktopSettings)
+    .catch(function (e) {
+      state.settingsSyncError = "não consegui salvar neste PC: " + e;
+      renderDesktopSettingsStatus();
+    });
+}
+function loadDesktopSettings() {
+  if (!inTauri()) return Promise.resolve();
+  var keys = ["ts-theme", "ts-auto-theme", "ts-close-to-tray", "ts-vault-lock-hide"];
+  var hasExplicit = keys.some(function (k) {
+    try { return localStorage.getItem(k) !== null; } catch (e) { return false; }
+  });
+  return invoke("get_desktop_settings", {
+    migration: {
+      theme: localStorage.getItem("ts-theme") || "",
+      autoTheme: localStorage.getItem("ts-auto-theme") === "1",
+      closeToTray: localStorage.getItem("ts-close-to-tray") === "1",
+      vaultLockHide: localStorage.getItem("ts-vault-lock-hide") !== "0",
+      hasExplicit: hasExplicit,
+    },
+  }).then(applyDesktopSettings).catch(function () {
+    // Sem o arquivo, o espelho localStorage segue valendo na tela.
+  });
+}
+function syncDesktopSettings() {
+  if (!inTauri() || state.demo) return Promise.resolve();
+  return invoke("sync_desktop_settings")
+    .then(applyDesktopSettings)
+    .catch(function (e) {
+      // Erro visível nos Ajustes/diagnóstico; o arquivo local manda.
+      state.settingsSyncError = String(e);
+      renderDesktopSettingsStatus();
+    });
 }
 
 /* ---------- demonstração (dados de exemplo, rotulados) ---------- */
@@ -153,6 +247,16 @@ function demoData() {
       cloudTimers: [] } };
 }
 
+function syncAgeText(data) {
+  var synced = data && data.syncedAtMs;
+  var prefix = data && data.fromCache
+    ? "cache local (último dado bom sincronizado) · " : "";
+  return synced
+    ? prefix + "última sincronização " + L.ageLabel(synced) + " · " +
+      new Date(synced).toLocaleString("pt-BR")
+    : prefix + "idade da sincronização desconhecida";
+}
+
 /* ---------- painel ---------- */
 function currentDevice() {
   if (!state.data || !state.data.devices.length) return null;
@@ -173,11 +277,7 @@ function render() {
   // jogo sumia da tela em até 15 s (Da Vinci, print 29/12/2026).
   // Login/demo nascem em "login"/sem vista e caem no painel.
   show(state.view === "settings" ? "settings" : "panel");
-  var synced = data.syncedAtMs;
-  $("sync-age").textContent = synced
-    ? "última sincronização " + L.ageLabel(synced) + " · " +
-      new Date(synced).toLocaleString("pt-BR")
-    : "idade da sincronização desconhecida";
+  $("sync-age").textContent = syncAgeText(data);
   // Tema sincronizado do Android só vale se a pessoa não escolheu aqui.
   if (!state.theme && !state.autoTheme && data.settings && data.settings.visualTheme) {
     applyTheme(data.settings.visualTheme === "material_you" ? "verde" : data.settings.visualTheme);
@@ -379,7 +479,12 @@ function drawDays(dev) {
     var bh = ((d.kwh_estimado || 0) / maxK) * (s.h - 52);
     var x = pad + i * bw + 3, y = s.h - 28 - bh;
     ctx.fillStyle = cssVar("--accent");
-    ctx.beginPath(); ctx.roundRect(x, y, Math.max(4, bw - 6), bh, 4); ctx.fill();
+    ctx.beginPath();
+    // roundRect falta em WebView antigo (ex.: WebKitGTK velho):
+    // sem fallback, a exceção derrubava o render inteiro.
+    if (ctx.roundRect) ctx.roundRect(x, y, Math.max(4, bw - 6), bh, 4);
+    else ctx.rect(x, y, Math.max(4, bw - 6), bh);
+    ctx.fill();
     ctx.fillStyle = cssVar("--muted");
     ctx.fillText(d.dia.slice(8) + "/" + d.dia.slice(5, 7), x, s.h - 12);
     if (bw > 42) ctx.fillText(L.fmtNum(d.kwh_estimado, 2), x, y - 5);
@@ -395,31 +500,37 @@ function recentDayKeys() {
   // cota com várias tomadas; ontem vem na leitura completa).
   return [L.dayKey(new Date())];
 }
-/* Leitura leve (hoje/ontem) mescla sobre a completa: ciclo e
-   gráfico de 14 dias continuam com o que já estava carregado. */
-function mergePartial(oldData, part) {
-  if (!oldData || !part.partial) return part;
-  var byHash = {};
-  (oldData.devices || []).forEach(function (d) { byHash[d.hash || ""] = d; });
-  part.devices = (part.devices || []).map(function (d) {
-    var old = byHash[d.hash || ""];
-    if (!old) return d;
-    var days = {};
-    (d.summaries || []).forEach(function (x) { days[x.dia] = true; });
-    d.summaries = (old.summaries || []).filter(function (x) { return !days[x.dia]; })
-      .concat(d.summaries || [])
-      .sort(function (a, b) { return a.dia < b.dia ? -1 : 1; });
-    var cutoff = Date.now() - 2 * 86400000;
-    var seen = {};
-    d.samples = (old.samples || []).filter(function (x) { return x.t < cutoff; })
-      .concat(d.samples || [])
-      .filter(function (x) { if (seen[x.t]) return false; seen[x.t] = true; return true; })
-      .sort(function (a, b) { return a.t - b.t; });
-    return d;
+/* Leitura leve mescla sobre a completa/cache sem apagar coleta
+   (logic.js mergeDashboard, testado): hoje vazio/menor na leitura
+   leve não apaga amostras nem resumo que já estavam aqui. */
+function cacheSignature(data) {
+  var samples = 0, summaries = 0;
+  (data.devices || []).forEach(function (d) {
+    samples += (d.samples || []).length;
+    summaries += (d.summaries || []).length;
   });
-  if (!part.batch && oldData.batch) part.batch = oldData.batch;
-  part.syncedAtMs = Math.max(part.syncedAtMs || 0, oldData.syncedAtMs || 0) || null;
-  return part;
+  return (data.syncedAtMs || 0) + ":" + samples + ":" + summaries;
+}
+function cacheDashboardLocally(data) {
+  if (!inTauri() || state.demo || !L.isGoodDashboard(data)) return;
+  var signature = cacheSignature(data);
+  if (signature === state.lastCachedSignature) return;
+  state.lastCachedSignature = signature;
+  invoke("cache_dashboard", { dashboard: data }).catch(function () {});
+}
+function loadCachedDashboard() {
+  if (!inTauri() || state.demo) return Promise.resolve(false);
+  return invoke("get_cached_dashboard").then(function (cached) {
+    if (!cached || !L.isGoodDashboard(cached)) return false;
+    if (state.data && L.isGoodDashboard(state.data) && !state.data.fromCache) return false;
+    state.data = cached;
+    state.fromCache = true;
+    render();
+    $("panel-status").textContent =
+      "Mostrando o cache local do último dado bom sincronizado " +
+      "(idade acima). Assim que a leitura nova chegar, ele atualiza.";
+    return true;
+  }).catch(function () { return false; });
 }
 function refresh(light) {
   if (state.demo) { state.data = demoData(); render(); return Promise.resolve(); }
@@ -429,15 +540,35 @@ function refresh(light) {
   setBusy(true);
   return invoke("fetch_dashboard", { recentDays: light ? recentDayKeys() : [] })
     .then(function (data) {
-    state.data = mergePartial(state.data, data); render(); refreshVaultStatus();
+    state.data = L.mergeDashboard(state.data, data);
+    state.fromCache = !!state.data.fromCache;
+    render(); refreshVaultStatus();
+    if (state.data.keptPrevious) {
+      $("panel-status").textContent =
+        "A leitura nova veio sem coletas; mantive o histórico que " +
+        "já estava aqui (idade acima), sem apagar nada.";
+    }
+    cacheDashboardLocally(state.data);
   }).then(function () { state.pollBackoffMs = 0; state.nextPollMs = 0; })
   .catch(function (e) {
     // Backoff: erro/cota não vira martelada a cada 30 s.
     state.pollBackoffMs = Math.min(15 * 60000,
       state.pollBackoffMs ? state.pollBackoffMs * 2 : 60000);
     state.nextPollMs = Date.now() + state.pollBackoffMs;
-    $("panel-status").textContent = "Não consegui ler os dados sincronizados: " + e;
-    if (!state.data) { show("login"); $("login-status").textContent = String(e); }
+    if (state.data && L.isGoodDashboard(state.data)) {
+      // Offline/erro com dado bom na tela: ele fica, rotulado.
+      $("panel-status").textContent =
+        "Não consegui ler dados novos (" + e + "). Mostrando o " +
+        (state.data.fromCache ? "cache local" : "último dado bom") +
+        " com a idade acima — nada foi apagado.";
+      return;
+    }
+    return loadCachedDashboard().then(function (hadCache) {
+      if (!hadCache) {
+        $("panel-status").textContent = "Não consegui ler os dados sincronizados: " + e;
+        show("login"); $("login-status").textContent = String(e);
+      }
+    });
   }).finally(function () { state.refreshing = false; setBusy(false); });
 }
 function checkAuth() {
@@ -463,7 +594,14 @@ function checkAuth() {
     // Service) não é "não conectado": diz o motivo, sem fallback
     // para arquivo.
     if (st.keyringError) $("login-status").textContent = st.keyringError;
-    if (st.signedIn) refresh();
+    if (st.signedIn) {
+      // Configurações da conta (mais nova vence) + cache local do
+      // histórico antes da leitura completa: a tela abre com o
+      // último dado bom rotulado e a leitura nova só melhora.
+      syncDesktopSettings()
+        .then(loadCachedDashboard)
+        .then(function () { refresh(); });
+    }
   }).catch(function (e) { $("login-status").textContent = String(e); });
 }
 
@@ -488,12 +626,10 @@ setInterval(function () {
   if (state.tickCount === undefined) state.tickCount = 0;
   if (++state.tickCount % 15 === 0 && !state.refreshing) render();
   if (!state.data.syncedAtMs) return;
-  $("sync-age").textContent = "última sincronização " +
-    L.ageLabel(state.data.syncedAtMs) + " · " +
-    new Date(state.data.syncedAtMs).toLocaleString("pt-BR");
+  $("sync-age").textContent = syncAgeText(state.data);
 }, 1000);
 document.addEventListener("visibilitychange", function () {
-  if (document.hidden && $("opt-vault-lock-hide").checked && state.vaultUnlocked) lockVault();
+  if (document.hidden && state.vaultLockHide && state.vaultUnlocked) lockVault();
   if (!document.hidden && state.data && !state.demo) refresh();
 });
 window.addEventListener("focus", function () {
@@ -517,7 +653,7 @@ $("btn-login").addEventListener("click", function () {
   $("login-status").textContent = "Abrindo o navegador do sistema para entrar com o Google…";
   invoke("login_google").then(function () {
     $("login-status").textContent = "Login concluído. Lendo os dados sincronizados…";
-    return checkAuth(), refresh();
+    checkAuth();
   }).catch(function (e) {
     $("login-status").textContent = "Não consegui entrar: " + e;
   }).finally(function () { setBusy(false); });
@@ -525,7 +661,9 @@ $("btn-login").addEventListener("click", function () {
 $("btn-logout").addEventListener("click", function () {
   lockVault();
   invoke("logout").then(function () {
-    state.data = null; state.demo = false; render(); checkAuth(); show("login");
+    state.data = null; state.demo = false; state.fromCache = false;
+    state.lastCachedSignature = "";
+    render(); checkAuth(); show("login");
   }).catch(function (e) { $("account-info").textContent = String(e); });
 });
 $("btn-settings").addEventListener("click", function () { show("settings"); loadSettings(); });
@@ -534,8 +672,8 @@ $("btn-close-settings").addEventListener("click", function () {
 });
 $("opt-auto-theme").addEventListener("change", function (e) {
   state.autoTheme = e.target.checked;
-  localStorage.setItem("ts-auto-theme", state.autoTheme ? "1" : "0");
   applyTheme(currentThemeChoice());
+  saveDesktopSettings({ autoTheme: state.autoTheme });
 });
 $("opt-autostart").addEventListener("change", function (e) {
   invoke("set_autostart", { enabled: e.target.checked }).catch(function (err) {
@@ -544,8 +682,8 @@ $("opt-autostart").addEventListener("change", function (e) {
   });
 });
 $("opt-tray").addEventListener("change", function (e) {
-  localStorage.setItem("ts-close-to-tray", e.target.checked ? "1" : "0");
-  invoke("set_close_to_tray", { enabled: e.target.checked }).catch(function () {});
+  state.closeToTray = e.target.checked;
+  saveDesktopSettings({ closeToTray: state.closeToTray });
 });
 
 /* ---------- detector local de jogo (opt-in) ---------- */
@@ -568,10 +706,12 @@ function renderGameDetector(st) {
   var status = $("game-detector-status"), diag = $("game-detector-diag");
   if (!st.enabled) {
     status.textContent = "Detector desligado — nenhum processo é olhado e nada sobe.";
-    diag.textContent = st.pendingSync
+    diag.textContent = (st.pendingSync
       ? st.pendingSync + " evento(s) de jogo aguardando sincronização" +
-        (st.lastError ? " (" + st.lastError + ")" : " (entre com o Google neste app para subir)") + "."
-      : "";
+        (st.lastError ? " (" + st.lastError + ")" : " (entre com o Google neste app para subir)") + ". "
+      : "") + (st.desktopSettingsSyncError
+        ? "Diagnóstico: " + st.desktopSettingsSyncError + "." : "");
+    renderCustomGames(st);
     return;
   }
   if (st.currentGame) {
@@ -590,9 +730,50 @@ function renderGameDetector(st) {
   if (st.pollSecs) parts.push("próxima em até " + st.pollSecs + " s");
   if (st.snapshotGames) parts.push("lista interna com " + st.snapshotGames + " jogos" +
     (st.snapshotGenerated ? " (snapshot de " + st.snapshotGenerated + ")" : ""));
+  if (st.lastDetection && !st.currentGame) parts.push("visto na última varredura: " + st.lastDetection + " (confirmando)");
+  if (st.lastKnownProcess) parts.push("processo conhecido: " + st.lastKnownProcess);
+  if (!st.currentGame && st.noMatchReason) parts.push(st.noMatchReason);
+  if (st.enabled && st.running === false) parts.push("thread do detector parada (religando)");
   if (st.pendingSync) parts.push(st.pendingSync + " evento(s) aguardando sincronização");
   if (st.lastError) parts.push("erro: " + st.lastError);
+  if (st.desktopSettingsSyncError) parts.push(st.desktopSettingsSyncError);
   diag.textContent = "Diagnóstico: " + parts.join(" · ") + ".";
+  renderCustomGames(st);
+}
+function renderCustomGames(st) {
+  var box = $("game-near-miss");
+  box.textContent = "";
+  if (!st.currentGame && st.nearMissProcess && st.nearMissCandidates && st.nearMissCandidates.length) {
+    var p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = "Vi " + st.nearMissProcess + " rodando. É um destes jogos?";
+    box.appendChild(p);
+    st.nearMissCandidates.forEach(function (name) {
+      var b = document.createElement("button");
+      b.className = "btn"; b.type = "button";
+      b.textContent = "É " + name;
+      b.addEventListener("click", function () {
+        invoke("add_custom_game", { name: name, exe: st.nearMissProcess })
+          .then(renderGameDetector)
+          .catch(function (err) { $("game-detector-status").textContent = "Não consegui salvar: " + err; });
+      });
+      box.appendChild(b);
+    });
+  }
+  var list = $("custom-games-list");
+  list.textContent = "";
+  (st.customGames || []).forEach(function (c) {
+    var row = document.createElement("p");
+    row.className = "muted small";
+    row.textContent = "🎮 " + c.name + " (" + c.exe + ") ";
+    var b = document.createElement("button");
+    b.className = "btn"; b.type = "button"; b.textContent = "Remover";
+    b.addEventListener("click", function () {
+      invoke("remove_custom_game", { exe: c.exe }).then(renderGameDetector).catch(function () {});
+    });
+    row.appendChild(b);
+    list.appendChild(row);
+  });
 }
 function refreshGameDetector() {
   if (!inTauri()) {
@@ -602,6 +783,9 @@ function refreshGameDetector() {
   invoke("game_detector_status").then(renderGameDetector).catch(function () {});
 }
 $("opt-game-detector").addEventListener("change", function (e) {
+  if (state.desktopSettings) {
+    state.desktopSettings.gameDetectorEnabled = e.target.checked;
+  }
   invoke("set_game_detector", { enabled: e.target.checked })
     .then(renderGameDetector)
     .catch(function (err) {
@@ -610,6 +794,9 @@ $("opt-game-detector").addEventListener("change", function (e) {
     });
 });
 $("opt-game-art").addEventListener("change", function (e) {
+  if (state.desktopSettings) {
+    state.desktopSettings.gameArtEnabled = e.target.checked;
+  }
   invoke("set_game_art", { enabled: e.target.checked })
     .then(renderGameDetector)
     .catch(function (err) {
@@ -647,6 +834,20 @@ $("btn-sgdb-remove").addEventListener("click", function () {
 $("btn-sgdb-open").addEventListener("click", function () {
   invoke("open_external", { url: "https://www.steamgriddb.com/" })
     .catch(function () {});
+});
+$("btn-custom-game-add").addEventListener("click", function () {
+  var name = $("custom-game-name").value.trim();
+  var exe = $("custom-game-exe").value.trim();
+  if (!name || !exe) {
+    $("game-detector-status").textContent = "Preencha nome do jogo e executável (ex.: Split Fiction / splitfiction.exe).";
+    return;
+  }
+  invoke("add_custom_game", { name: name, exe: exe })
+    .then(function (st) {
+      $("custom-game-name").value = ""; $("custom-game-exe").value = "";
+      renderGameDetector(st);
+    })
+    .catch(function (err) { $("game-detector-status").textContent = "Não consegui salvar: " + err; });
 });
 // Estado do detector atualizado enquanto os Ajustes estão abertos.
 setInterval(function () {
@@ -747,9 +948,10 @@ $("btn-vault-hello-disable").addEventListener("click", function () {
     refreshHelloStatus();
   }).catch(function () {});
 });
-$("opt-vault-lock-hide").checked = localStorage.getItem("ts-vault-lock-hide") !== "0";
+$("opt-vault-lock-hide").checked = state.vaultLockHide;
 $("opt-vault-lock-hide").addEventListener("change", function (e) {
-  localStorage.setItem("ts-vault-lock-hide", e.target.checked ? "1" : "0");
+  state.vaultLockHide = e.target.checked;
+  saveDesktopSettings({ vaultLockHide: state.vaultLockHide });
 });
 function refreshPlugState() {
   if (!state.vaultUnlocked || !currentHash()) return;
@@ -786,9 +988,9 @@ $("btn-plug-off").addEventListener("click", function () { plugCommand(false); })
 function demoUpdateResult() {
   return {
     available: true,
-    currentVersion: "3.2",
-    version: "3.2",
-    tag: "v3.2",
+    currentVersion: "3.3",
+    version: "3.3",
+    tag: "v3.3",
     notes: "DEMONSTRAÇÃO — notas de exemplo, não é uma release real.\n\n" +
       "- Android, Windows e Linux na mesma versão, com as mesmas notas.\n" +
       "- No desktop, baixar e instalar direto pelo app, com SHA-256 conferido.",
@@ -822,7 +1024,7 @@ function renderUpdate(result) {
     return;
   }
   $("update-title").textContent = "Nova versão v" + result.version + " disponível";
-  var meta = ["Você está na v" + (result.currentVersion || "3.2"),
+  var meta = ["Você está na v" + (result.currentVersion || "3.3"),
     (result.assetName || "pacote " + platformLabel()) + " de " + L.fmtBytes(result.sizeBytes)];
   if (result.publishedAt) {
     var published = new Date(result.publishedAt);
@@ -935,11 +1137,12 @@ $("btn-open-release").addEventListener("click", function () {
 });
 function loadSettings() {
   $("opt-auto-theme").checked = state.autoTheme;
-  $("opt-tray").checked = localStorage.getItem("ts-close-to-tray") === "1";
+  $("opt-tray").checked = state.closeToTray;
+  $("opt-vault-lock-hide").checked = state.vaultLockHide;
+  renderDesktopSettingsStatus();
   if (inTauri()) {
     invoke("get_autostart").then(function (v) { $("opt-autostart").checked = !!v; })
       .catch(function () {});
-    invoke("set_close_to_tray", { enabled: $("opt-tray").checked }).catch(function () {});
     refreshGameDetector();
   }
 }
@@ -948,14 +1151,11 @@ function loadSettings() {
 buildThemeGrid();
 applyTheme(currentThemeChoice());
 schedulePolling();
-// Fechar-para-bandeja vale já na abertura (e na janela recriada),
-// não só depois de abrir os Ajustes: o Rust precisa da preferência
-// antes do primeiro fechar.
-if (inTauri()) {
-  invoke("set_close_to_tray", {
-    enabled: localStorage.getItem("ts-close-to-tray") === "1"
-  }).catch(function () {});
-}
+// Configurações do arquivo local (migra o localStorage na
+// primeira carga). Fechar-para-bandeja já vale no Rust desde a
+// subida do app, lido do mesmo arquivo — janela recriada da
+// bandeja relê daqui, sem depender do localStorage do WebView.
+var desktopSettingsReady = loadDesktopSettings();
 // Auto-lock real: confere o cofre a cada minuto mesmo com a janela
 // oculta (o Rust bloqueia ao passar de 30 min desbloqueado).
 setInterval(function () {
@@ -969,5 +1169,6 @@ if (params.get("update") === "1") {
 } else if (params.get("settings") === "1") {
   state.demo = true; state.data = demoData(); render(); show("settings"); loadSettings();
 } else {
-  render(); checkAuth(); checkUpdate(false);
+  render();
+  desktopSettingsReady.then(function () { checkAuth(); checkUpdate(false); });
 }
