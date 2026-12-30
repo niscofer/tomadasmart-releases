@@ -1,7 +1,7 @@
-# TomadaSmart desktop — Windows + Linux v3.2 (29/12/2026, Tauri)
+# TomadaSmart desktop — Windows + Linux v3.3 (30/12/2026, Tauri)
 
 Companheiro de computador do app Android TomadaSmart, lançado **junto**
-com ele: mesma versão (v3.2), mesmas notas, mesma release no GitHub
+com ele: mesma versão (v3.3), mesmas notas, mesma release no GitHub
 (`niscofer/tomadasmart-releases`), respeitando os parâmetros de cada
 plataforma (Windows: NSIS/MSI; Linux: AppImage/.deb — ver
 [docs/LINUX.md](docs/LINUX.md)).
@@ -21,11 +21,26 @@ plataforma (Windows: NSIS/MSI; Linux: AppImage/.deb — ver
   app, bloqueiam sozinhas em 30 min e somem ao bloquear/sair/fechar.
   Sem conta e sem senha, ninguém comanda. Desligar pede confirmação
   e o comando só é dado como feito após a tomada confirmar.
-- **Novidades v3.2**: etiqueta de jogo nas sessões com foto/capa em cascata (Steam local → SteamGridDB com chave pessoal → ícone do Discord → 🎮, opt-in), bandeja destruindo janela/WebView ao fechar, e as correções do Android no mesmo lote (botões do Acesso Rápido, relógio que volta, energia da nuvem Tuya pelo Beta APIs). Bugs conhecidos: foto errada sem buscar de novo, timer na nuvem Tuya 28841101, validações no PC/celular reais pendentes (RAM da bandeja, jogo real, chave SteamGridDB, foto no Samsung, widgets no launcher).
+- **Novidades v3.3**: atualizar no Windows sem perder dados (instalador interno com `/UPDATE`, sem desinstalar nem apagar tema/ajustes/histórico), configurações do desktop sincronizadas com a conta (só campos não secretos), histórico de hoje com cache/união sem apagar dado bom, detector de jogo tolerante a variante trial/repack/executável renomeado (pasta/título local) com Meus jogos, sugestão de 1 toque, diagnóstico do motivo e confirmação em 10 s com watchdog, e correções do caça-bugs final (troca de conta, histórico de hoje completa, pasta de repack, sync sem atropelar edição, cache com lista permitida). Bugs conhecidos: foto errada sem buscar de novo, timer na nuvem Tuya 28841101, validações no PC/celular reais pendentes (atualização preservando dados, Split Fiction de repack etiquetando, RAM da bandeja, foto no Samsung, widgets no launcher).
 - **Mensagens/cota/automações (v3.1)**: mostra snapshot seguro do celular com mensagens recentes, não perturbe, cota Tuya contada no celular, Away configurado, webhooks ligados/desligados e timers na nuvem — sem SSID, URL, token, chat, Device ID ou chaves. Configurar continua no celular.
 - **Não é tempo real.** A potência é a da última sincronização do celular
   (cinza e rotulada quando velha). Dia sem coleta aparece como
   "sem coleta", nunca como zero.
+- **Atualizar não apaga seus dados.** Tema, tema automático,
+  fechar-para-bandeja, bloquear o cofre ao ocultar e os toggles do
+  detector/foto de jogo ficam em `desktop-settings.json` na pasta de
+  dados do app (não mais só no localStorage do WebView) e sincronizam
+  — só essas opções, nenhum segredo — para
+  `users/{uid}/desktopSettings/app` na sua conta: ao entrar, vale o
+  mais novo. O último dashboard bom (histórico de hoje incluído)
+  fica em cache local amarrado à conta, rotulado com a idade
+  original: leitura nova vazia ou offline não apaga o que já estava
+  na tela, e sair da conta apaga o cache. No Windows, a atualização
+  interna abre o instalador NSIS com `/UPDATE` (modo que preserva
+  os dados do app e não pede desinstalar; sem `/P`/`/S` para o
+  instalador continuar visível). Desinstalar manualmente marcando
+  apagar os dados apaga o que está local, mas histórico e
+  configurações sincronizadas voltam ao entrar na conta.
 - Login Google no **navegador do sistema** (OAuth + PKCE, redirect
   loopback), sessão no cofre do sistema (**Windows Credential
   Manager**; no Linux, **Secret Service** — GNOME Keyring/KWallet),
@@ -56,10 +71,10 @@ plataforma (Windows: NSIS/MSI; Linux: AppImage/.deb — ver
 ## Instalar (usuário)
 
 1. Na release da versão, baixe o pacote do seu sistema:
-   Windows `TomadaSmart-Windows-v3.2-setup.exe` (o `.msi` é alternativa;
+   Windows `TomadaSmart-Windows-v3.3-setup.exe` (o `.msi` é alternativa;
    a atualização interna usa o NSIS, então prefira o setup.exe) ou
-   Linux `TomadaSmart-Linux-v3.2.AppImage` (portátil; é o que o update
-   interno usa) / `TomadaSmart-Linux-v3.2-amd64.deb`. Linux: ver
+   Linux `TomadaSmart-Linux-v3.3.AppImage` (portátil; é o que o update
+   interno usa) / `TomadaSmart-Linux-v3.3-amd64.deb`. Linux: ver
    [docs/LINUX.md](docs/LINUX.md).
 2. O instalador **não é assinado** — é um app pessoal, decisão do dono.
    O Windows SmartScreen pode avisar: **Mais informações → Executar
@@ -112,7 +127,7 @@ raiz do repo de releases com o fonte em `windows/`. Processo completo em
 
 ```
 src/            frontend puro (index.html, styles.css, app.js, logic.js)
-src-tauri/      núcleo Rust: login PKCE, cofre, Firestore só-leitura, bandeja
+src-tauri/      núcleo Rust: login PKCE, cofre, Firestore (whitelist), bandeja, configurações/cache locais
 tests/          testes da lógica (Node, sem dependência)
 scripts/        leak-scan do Sherlock
 docs/           segurança, login Google, processo de lançamento combinado
