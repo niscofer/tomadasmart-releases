@@ -35,8 +35,18 @@ desbloqueado, também comanda a tomada.
 ## O que NÃO existe neste app
 
 - Nenhuma chave da Tuya em claro em disco, log ou frontend.
-- Nenhuma escrita no Firestore a partir do PC (só GETs; o cofre é
-  criado/apagado pelo celular).
+- Escritas no Firestore a partir do PC só na área privada do dono
+  e com whitelist: sessões/foto de jogo (opt-in) e configurações
+  não-secretas do desktop (`users/{uid}/desktopSettings/app` —
+  tema e toggles; sessão, chave SteamGridDB, senha do cofre e
+  chaves da Tuya nunca entram, teste no Rust). O cofre de chaves
+  continua criado/apagado só pelo celular.
+- Configurações do desktop e o cache do último dashboard bom
+  ficam em arquivos só do dono (0600 no Unix) na pasta de dados
+  do app, fora do localStorage do WebView. O cache é amarrado à
+  conta por hash do uid e apagado no logout; a configuração local
+  guarda o hash da conta dona para uma conta não subir a
+  configuração da anterior neste PC.
 - O código de sincronização de 32 caracteres (`syncCode` /
   `publicSummaries`) **nunca é lido para a UI**: o parser de
   `settings/app` usa whitelist de campos no Rust e descarta o resto.
