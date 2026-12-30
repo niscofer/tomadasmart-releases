@@ -6,7 +6,7 @@
 
 **Android + Windows + Linux, sempre na mesma versão e com as mesmas notas.**
 
-![Versão](https://img.shields.io/badge/vers%C3%A3o-v3.1-2ea44f)
+![Versão](https://img.shields.io/badge/vers%C3%A3o-v3.2-2ea44f)
 ![Plataformas](https://img.shields.io/badge/plataformas-Android%20%7C%20Windows%20%7C%20Linux-1f6feb)
 ![Última release](https://img.shields.io/github/v/release/niscofer/tomadasmart-releases?label=%C3%BAltima%20release)
 ![Atualização](https://img.shields.io/badge/atualiza%C3%A7%C3%A3o-dentro%20do%20app-8957e5)
@@ -29,13 +29,42 @@ inventar número. Leitura velha aparece cinza e rotulada como
 
 São três aplicativos que nascem juntos a cada lançamento (o desktop é o mesmo código Tauri no Windows e no Linux):
 
-| | 📱 Android | 🪟 Windows |
+| | 📱 Android | 🪟🐧 Windows + Linux |
 |---|---|---|
 | **Papel** | App completo: mede, comanda e coleta | Painel no PC + comando com cofre de chaves |
 | **Dados** | Leitura direta da tomada via nuvem Tuya | Dados sincronizados pelo celular na sua conta Google, sempre com a idade do dado |
 | **Ligar/desligar** | Sim, com confirmação ao desligar | Sim, pelo cofre de chaves (veja Segurança) |
 | **Atualização** | Dentro do app (Ajustes → 🔄 Atualizações) | Dentro do app, conferindo o SHA-256 do instalador |
 | **Extras** | Widgets, tile, atalhos, regras, agendamento, temas | Bandeja do sistema, iniciar com o Windows, mesmos temas |
+
+## 🆕 Novidades da v3.2 (29/12/2026)
+
+- **Botões do Acesso Rápido corrigidos (Android):** os botões de duas
+  linhas nos Ajustes não ficam mais cortados no aparelho.
+- **Relógio que volta não congela (Android):** se a hora do celular
+  andar para trás, alertas, cooldowns e a coleta em segundo plano se
+  recuperam e voltam a contar, sem inventar duração não observada.
+- **Etiqueta de jogo com foto/capa (opt-in, desligado por padrão):**
+  ligando no app do computador (Windows/Linux), ele detecta localmente
+  o jogo em execução e sincroniza só o nome + início/fim; o celular
+  etiqueta a sessão de energia e compara média e custo por hora por
+  jogo. A foto vem em cascata: capa local do Steam → SteamGridDB, só
+  com a sua chave pessoal colada nos Ajustes do computador → ícone
+  público do Discord → 🎮. Jogo ambíguo ou não achado fica sem
+  etiqueta: nunca chute, e nada é lido do Discord.
+- **Bandeja do computador mais leve (Windows/Linux):** fechar para a
+  bandeja destrói a janela/WebView em vez de só esconder; clicar no
+  ícone recria a janela e o cofre de chaves bloqueia ao ir para a
+  bandeja.
+- **Energia da nuvem Tuya destravada:** com o Beta APIs autorizado no
+  projeto, o cartão de energia da nuvem voltou a responder (validado
+  no aparelho em 29/12/2026).
+
+Bugs conhecidos da v3.2: foto do jogo errada ainda sem botão de buscar
+de novo; timer na nuvem Tuya segue com erro 28841101; validações no
+PC/celular reais pendentes (RAM da bandeja, jogo real, chave
+SteamGridDB, foto no Samsung, widgets no launcher) — detalhe nas notas
+da release e no [CHANGELOG.md](CHANGELOG.md).
 
 ## ✨ Recursos
 
@@ -82,13 +111,19 @@ São três aplicativos que nascem juntos a cada lançamento (o desktop é o mesm
   credenciais do Windows, mesmos 6 temas do Android, bandeja do
   sistema e iniciar com o Windows opcionais.
 - Desbloqueio do cofre com **Windows Hello** como conveniência
-  opt-in — a senha digitada continua sendo o caminho forte.
+  opt-in — a senha digitada continua sendo o caminho forte. No
+  Linux, a sessão fica no Secret Service (GNOME Keyring/KWallet) e o
+  cofre abre só com a senha.
+- **Etiqueta de jogo opt-in** (desligada por padrão): detecção local
+  do jogo em execução, com foto/capa em cascata (Steam local →
+  SteamGridDB com a sua chave pessoal → ícone público do Discord →
+  🎮), sincronizando só nome do jogo, início/fim e uma miniatura.
 
 ## 📥 Como instalar
 
 ### 📱 Android
 
-1. Baixe o **`TomadaSmart-v3.0.apk`** da
+1. Baixe o **`TomadaSmart-vX.Y.apk`** da
    [release mais recente](https://github.com/niscofer/tomadasmart-releases/releases/latest)
    e instale (o Android pode pedir permissão para instalar apps
    desconhecidos — é normal fora da Play Store).
@@ -100,7 +135,7 @@ São três aplicativos que nascem juntos a cada lançamento (o desktop é o mesm
 
 ### 🪟 Windows
 
-1. Baixe **`TomadaSmart-Windows-v3.0-setup.exe`** da **mesma
+1. Baixe **`TomadaSmart-Windows-vX.Y-setup.exe`** da **mesma
    release** (o `.msi` é alternativa; a atualização interna usa o
    NSIS, então prefira o `setup.exe`). Se quiser, confira o SHA-256
    em `SHA256SUMS-windows.txt`.
@@ -118,6 +153,14 @@ São três aplicativos que nascem juntos a cada lançamento (o desktop é o mesm
    **dentro do app**: mostra as novidades da mesma release do
    Android e, com a sua confirmação, baixa o instalador conferindo o
    SHA-256 antes de abrir. Só versão maior é oferecida.
+
+### 🐧 Linux
+
+Baixe **`TomadaSmart-Linux-vX.Y.AppImage`** da mesma release (portátil;
+é o pacote que a atualização interna usa; o `-amd64.deb` é alternativa
+para Ubuntu/Debian) e confira o SHA-256 em `SHA256SUMS-linux.txt` se
+quiser. Login com a mesma conta Google do Android; cofre só com a
+senha digitada (sem Windows Hello).
 
 ## 🔐 Segurança e privacidade
 
@@ -140,6 +183,9 @@ São três aplicativos que nascem juntos a cada lançamento (o desktop é o mesm
   por varredura anti-vazamento antes de cada publicação; login
   Google usa OAuth no navegador do sistema e os segredos de build
   ficam só nos Secrets do GitHub Actions.
+- **Chave do SteamGridDB:** se você colar uma nos Ajustes do
+  computador para buscar capas de jogos, ela fica só no cofre do
+  sistema do seu PC.
 - **Honestidade de dado:** sem leitura, o app diz "sem coleta";
   estimativa vem rotulada com a base; nada de zero ou chute
   disfarçado de medição.
@@ -187,26 +233,30 @@ Sim — descoberta automática na conta, histórico e widgets por
 tomada, no Android e no painel Windows.
 
 **E a energia oficial da nuvem Tuya?**
-Aguarda a liberação do serviço de estatísticas no projeto (ticket
-aberto com a Tuya). Enquanto isso, o app usa a estimativa local,
-rotulada — sem inventar número.
+Destravada com o Beta APIs autorizado no projeto e validada no
+aparelho em 29/12/2026. Sem essa liberação no projeto, o app mostra o
+erro real da Tuya e usa a estimativa local, rotulada — sem inventar
+número. O timer na nuvem segue retornando o erro 28841101 (ticket
+aberto com a Tuya).
 
 ## 🗂️ Estrutura deste repositório
 
 ```
 README.md            esta página
-CHANGELOG.md         histórico completo, um só para os dois apps
-windows/             código-fonte do app Windows (Tauri: HTML/CSS/JS + Rust)
+CHANGELOG.md         histórico completo, um só para os três apps
+windows/             código-fonte do app desktop Windows + Linux (Tauri: HTML/CSS/JS + Rust)
   src/               interface do painel
   src-tauri/         núcleo: login, cofre, leitura do Firestore, bandeja
   docs/              segurança, login Google e processo de lançamento
-.github/workflows/   compilação do instalador Windows (GitHub Actions)
+.github/workflows/   compilação dos pacotes Windows + Linux (GitHub Actions)
 ```
 
 Cada [release](https://github.com/niscofer/tomadasmart-releases/releases)
 traz, na mesma versão: `TomadaSmart-vX.Y.apk` + `latest.json`
-(Android) e `TomadaSmart-Windows-vX.Y-setup.exe` +
-`TomadaSmart-Windows-vX.Y.msi` + `SHA256SUMS-windows.txt` (Windows).
+(Android), `TomadaSmart-Windows-vX.Y-setup.exe` +
+`TomadaSmart-Windows-vX.Y.msi` + `SHA256SUMS-windows.txt` (Windows) e
+`TomadaSmart-Linux-vX.Y.AppImage` +
+`TomadaSmart-Linux-vX.Y-amd64.deb` + `SHA256SUMS-linux.txt` (Linux).
 
 ## 📜 Histórico
 
