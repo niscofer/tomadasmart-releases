@@ -1,11 +1,11 @@
-# TomadaSmart no Linux (v3.2, mesmo código Tauri do Windows)
+# TomadaSmart no Linux (v3.3, mesmo código Tauri do Windows)
 
 Mesmo app, mesma versão e notas do Android/Windows, entrando na mesma
 release. Pacotes da release:
 
-- `TomadaSmart-Linux-v3.2.AppImage` — portátil, é o pacote que o
+- `TomadaSmart-Linux-v3.3.AppImage` — portátil, é o pacote que o
   **update dentro do app** usa no Linux.
-- `TomadaSmart-Linux-v3.2-amd64.deb` — para Ubuntu/Debian (amd64).
+- `TomadaSmart-Linux-v3.3-amd64.deb` — para Ubuntu/Debian (amd64).
 - `SHA256SUMS-linux.txt` — SHA-256 dos dois; o app confere o AppImage
   contra ele (e contra o digest da API do GitHub) antes de instalar.
 
@@ -14,18 +14,18 @@ release. Pacotes da release:
 AppImage:
 
 ```sh
-chmod +x TomadaSmart-Linux-v3.2.AppImage
-./TomadaSmart-Linux-v3.2.AppImage
+chmod +x TomadaSmart-Linux-v3.3.AppImage
+./TomadaSmart-Linux-v3.3.AppImage
 ```
 
 AppImage precisa de FUSE 2 para montar (no Ubuntu 24.04:
 `sudo apt install libfuse2t64`). Sem FUSE, dá para extrair e rodar:
-`./TomadaSmart-Linux-v3.2.AppImage --appimage-extract-and-run`.
+`./TomadaSmart-Linux-v3.3.AppImage --appimage-extract-and-run`.
 
 .deb:
 
 ```sh
-sudo apt install ./TomadaSmart-Linux-v3.2-amd64.deb
+sudo apt install ./TomadaSmart-Linux-v3.3-amd64.deb
 ```
 
 As dependências (webkit2gtk 4.1, GTK 3, ayatana-appindicator, rsvg)
