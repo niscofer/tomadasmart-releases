@@ -11,7 +11,7 @@
   <div class="brand">
     <div class="logo" aria-hidden="true">⚡</div>
     <div>
-      <h1>TomadaSmart <span id="app-version" class="ver">v3.2</span></h1>
+      <h1>TomadaSmart <span id="app-version" class="ver">v3.3</span></h1>
       <p class="tagline">Painel dos dados sincronizados pelo seu celular. Ligar/desligar só com o cofre de chaves desbloqueado pela sua senha.</p>
     </div>
   </div>
@@ -47,7 +47,11 @@
     </div>
     <p class="muted small" id="update-note">O download vem da mesma release oficial do Android.
     Antes de instalar, o app confere tamanho e SHA-256 do pacote desta
-    plataforma. Nada é baixado ou instalado sem a sua confirmação.</p>
+    plataforma. Nada é baixado ou instalado sem a sua confirmação.
+    Atualizar pelo app mantém seus dados e configurações neste
+    computador; desinstalar manualmente marcando apagar os dados
+    apaga o que está local, mas o histórico e as configurações
+    sincronizadas voltam ao entrar na sua conta.</p>
     <div class="row">
       <button id="btn-install-update" class="btn primary" type="button">Baixar e instalar</button>
       <button id="btn-open-release" class="btn" type="button">Ver página da release</button>
@@ -195,6 +199,7 @@
     destruídos (não ficam escondidos consumindo RAM) e o cofre de chaves bloqueia;
     clicar no ícone da bandeja recria a janela. Minimizada, o painel não busca
     dados novos. Visível, busca a cada 30 s mesmo sem foco; ao voltar, atualiza sozinho.</p>
+    <p class="muted small" id="desktop-settings-status" role="status"></p>
 
     <h3>🎮 Etiquetar sessões com o jogo em execução</h3>
     <label class="check"><input type="checkbox" id="opt-game-detector">
@@ -214,6 +219,17 @@
     na hora e fecha a sessão aberta.</p>
     <p id="game-detector-status" class="muted" role="status">Detector desligado.</p>
     <p id="game-detector-diag" class="muted small"></p>
+    <div id="game-near-miss"></div>
+    <p class="muted small"><strong>Meus jogos (regra manual):</strong> se um jogo
+    não for detectado — versão trial, repack ou executável renomeado — cadastre
+    o nome do jogo e o nome do executável dele (Gerenciador de Tarefas → Detalhes).
+    A regra fica só neste computador; a sessão etiquetada sobe como qualquer outra.</p>
+    <div class="row">
+      <input id="custom-game-name" type="text" placeholder="Nome do jogo" aria-label="Nome do jogo personalizado">
+      <input id="custom-game-exe" type="text" placeholder="executavel.exe" aria-label="Executável do jogo personalizado">
+      <button id="btn-custom-game-add" class="btn" type="button">Adicionar jogo</button>
+    </div>
+    <div id="custom-games-list"></div>
 
     <label class="check"><input type="checkbox" id="opt-game-art">
       Mostrar foto do jogo junto da etiqueta</label>
@@ -257,7 +273,7 @@
 </main>
 
 <footer class="muted small">
-  <span id="footer-version">TomadaSmart v3.2</span> · energia e custo são
+  <span id="footer-version">TomadaSmart v3.3</span> · energia e custo são
   estimativas pelas leituras do celular, sempre com a idade do dado visível.
 </footer>
 
