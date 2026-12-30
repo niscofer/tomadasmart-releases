@@ -1,4 +1,4 @@
-// TomadaSmart desktop (Windows + Linux) v3.1 — frontend puro.
+// TomadaSmart desktop (Windows + Linux) v3.2 — frontend puro.
 // Sherlock: nenhum token passa por aqui. Login, cofre do sistema e leitura
 // do Firestore vivem no Rust; este arquivo só recebe dados já filtrados
 // (sem código de sincronização, sem chaves da Tuya) e desenha o painel.
@@ -159,6 +159,7 @@ function currentDevice() {
   return state.data.devices[Math.min(state.deviceIndex, state.data.devices.length - 1)];
 }
 function show(view) {
+  state.view = view;
   $("view-login").hidden = view !== "login";
   $("view-panel").hidden = view !== "panel";
   $("view-settings").hidden = view !== "settings";
@@ -167,7 +168,11 @@ function render() {
   var data = state.data;
   $("demo-bar").hidden = !state.demo;
   if (!data) { show("login"); return; }
-  show("panel");
+  // Render de fundo (tick de 15 s, polling) NÃO expulsa quem está
+  // nos Ajustes: sem isto, o opt-in/diagnóstico do detector de
+  // jogo sumia da tela em até 15 s (Da Vinci, print 29/12/2026).
+  // Login/demo nascem em "login"/sem vista e caem no painel.
+  show(state.view === "settings" ? "settings" : "panel");
   var synced = data.syncedAtMs;
   $("sync-age").textContent = synced
     ? "última sincronização " + L.ageLabel(synced) + " · " +
@@ -524,7 +529,9 @@ $("btn-logout").addEventListener("click", function () {
   }).catch(function (e) { $("account-info").textContent = String(e); });
 });
 $("btn-settings").addEventListener("click", function () { show("settings"); loadSettings(); });
-$("btn-close-settings").addEventListener("click", function () { render(); });
+$("btn-close-settings").addEventListener("click", function () {
+  show("panel"); render();
+});
 $("opt-auto-theme").addEventListener("change", function (e) {
   state.autoTheme = e.target.checked;
   localStorage.setItem("ts-auto-theme", state.autoTheme ? "1" : "0");
@@ -540,6 +547,111 @@ $("opt-tray").addEventListener("change", function (e) {
   localStorage.setItem("ts-close-to-tray", e.target.checked ? "1" : "0");
   invoke("set_close_to_tray", { enabled: e.target.checked }).catch(function () {});
 });
+
+/* ---------- detector local de jogo (opt-in) ---------- */
+function renderGameArt(st) {
+  $("opt-game-art").checked = st.artEnabled !== false;
+  $("btn-sgdb-remove").hidden = !st.sgdbKeyConfigured;
+  var parts = [];
+  parts.push(st.sgdbKeyConfigured
+    ? "Chave do SteamGridDB configurada neste computador."
+    : "Sem chave do SteamGridDB: capa do Steam local ou ícone do Discord.");
+  if (st.artSynced) parts.push(st.artSynced + " foto(s) de jogo sincronizada(s).");
+  if (st.artPending) parts.push(st.artPending + " foto(s) aguardando busca/sync.");
+  if (st.artLastError) parts.push(st.artLastError);
+  $("game-art-status").textContent = parts.join(" ");
+}
+function renderGameDetector(st) {
+  if (!st) return;
+  $("opt-game-detector").checked = !!st.enabled;
+  renderGameArt(st);
+  var status = $("game-detector-status"), diag = $("game-detector-diag");
+  if (!st.enabled) {
+    status.textContent = "Detector desligado — nenhum processo é olhado e nada sobe.";
+    diag.textContent = st.pendingSync
+      ? st.pendingSync + " evento(s) de jogo aguardando sincronização" +
+        (st.lastError ? " (" + st.lastError + ")" : " (entre com o Google neste app para subir)") + "."
+      : "";
+    return;
+  }
+  if (st.currentGame) {
+    status.textContent = "🎮 Jogando agora (detectado localmente): " + st.currentGame +
+      (st.currentSinceMs ? " desde " + new Date(st.currentSinceMs).toLocaleTimeString("pt-BR") : "") + ".";
+  } else if (st.ambiguousCandidates && st.ambiguousCandidates.length) {
+    status.textContent = "⚠ Mais de um jogo casou (" + st.ambiguousCandidates.join(", ") +
+      ") — o Android vai perguntar qual era; nada foi chutado.";
+  } else {
+    status.textContent = "Detector ligado, nenhum jogo detectado agora.";
+  }
+  var parts = [];
+  if (st.lastScanMs) parts.push("última varredura " + new Date(st.lastScanMs).toLocaleTimeString("pt-BR"));
+  if (st.processCount) parts.push(st.processCount + " processos vistos (só localmente)");
+  if (st.scanDurationMs != null) parts.push("varredura em " + st.scanDurationMs + " ms");
+  if (st.pollSecs) parts.push("próxima em até " + st.pollSecs + " s");
+  if (st.snapshotGames) parts.push("lista interna com " + st.snapshotGames + " jogos" +
+    (st.snapshotGenerated ? " (snapshot de " + st.snapshotGenerated + ")" : ""));
+  if (st.pendingSync) parts.push(st.pendingSync + " evento(s) aguardando sincronização");
+  if (st.lastError) parts.push("erro: " + st.lastError);
+  diag.textContent = "Diagnóstico: " + parts.join(" · ") + ".";
+}
+function refreshGameDetector() {
+  if (!inTauri()) {
+    $("game-detector-status").textContent = "Disponível no app desktop instalado.";
+    return;
+  }
+  invoke("game_detector_status").then(renderGameDetector).catch(function () {});
+}
+$("opt-game-detector").addEventListener("change", function (e) {
+  invoke("set_game_detector", { enabled: e.target.checked })
+    .then(renderGameDetector)
+    .catch(function (err) {
+      e.target.checked = !e.target.checked;
+      $("game-detector-status").textContent = "Não consegui mudar o detector: " + err;
+    });
+});
+$("opt-game-art").addEventListener("change", function (e) {
+  invoke("set_game_art", { enabled: e.target.checked })
+    .then(renderGameDetector)
+    .catch(function (err) {
+      e.target.checked = !e.target.checked;
+      $("game-art-status").textContent = "Não consegui mudar a foto do jogo: " + err;
+    });
+});
+$("btn-sgdb-save").addEventListener("click", function () {
+  var field = $("sgdb-key");
+  var key = field.value.trim();
+  if (!key) {
+    $("game-art-status").textContent = "Cole a chave primeiro (steamgriddb.com → perfil → API).";
+    return;
+  }
+  // A chave só passa ao Rust, que guarda no cofre do sistema;
+  // o campo é limpo já e ela nunca volta para esta tela.
+  field.value = "";
+  invoke("set_steamgriddb_key", { key: key })
+    .then(function (st) {
+      renderGameDetector(st);
+      $("game-art-status").textContent =
+        "Chave salva no cofre deste computador. " + $("game-art-status").textContent;
+    })
+    .catch(function (err) {
+      $("game-art-status").textContent = "Não consegui salvar a chave: " + err;
+    });
+});
+$("btn-sgdb-remove").addEventListener("click", function () {
+  invoke("set_steamgriddb_key", { key: "" })
+    .then(renderGameDetector)
+    .catch(function (err) {
+      $("game-art-status").textContent = "Não consegui remover a chave: " + err;
+    });
+});
+$("btn-sgdb-open").addEventListener("click", function () {
+  invoke("open_external", { url: "https://www.steamgriddb.com/" })
+    .catch(function () {});
+});
+// Estado do detector atualizado enquanto os Ajustes estão abertos.
+setInterval(function () {
+  if (!$("view-settings").hidden && !document.hidden) refreshGameDetector();
+}, 5000);
 
 /* ---------- cofre de chaves + comando (senha só passa ao Rust) ---------- */
 function currentHash() {
@@ -674,7 +786,7 @@ $("btn-plug-off").addEventListener("click", function () { plugCommand(false); })
 function demoUpdateResult() {
   return {
     available: true,
-    currentVersion: "3.1",
+    currentVersion: "3.2",
     version: "3.2",
     tag: "v3.2",
     notes: "DEMONSTRAÇÃO — notas de exemplo, não é uma release real.\n\n" +
@@ -710,7 +822,7 @@ function renderUpdate(result) {
     return;
   }
   $("update-title").textContent = "Nova versão v" + result.version + " disponível";
-  var meta = ["Você está na v" + (result.currentVersion || "3.1"),
+  var meta = ["Você está na v" + (result.currentVersion || "3.2"),
     (result.assetName || "pacote " + platformLabel()) + " de " + L.fmtBytes(result.sizeBytes)];
   if (result.publishedAt) {
     var published = new Date(result.publishedAt);
@@ -828,6 +940,7 @@ function loadSettings() {
     invoke("get_autostart").then(function (v) { $("opt-autostart").checked = !!v; })
       .catch(function () {});
     invoke("set_close_to_tray", { enabled: $("opt-tray").checked }).catch(function () {});
+    refreshGameDetector();
   }
 }
 
@@ -835,6 +948,14 @@ function loadSettings() {
 buildThemeGrid();
 applyTheme(currentThemeChoice());
 schedulePolling();
+// Fechar-para-bandeja vale já na abertura (e na janela recriada),
+// não só depois de abrir os Ajustes: o Rust precisa da preferência
+// antes do primeiro fechar.
+if (inTauri()) {
+  invoke("set_close_to_tray", {
+    enabled: localStorage.getItem("ts-close-to-tray") === "1"
+  }).catch(function () {});
+}
 // Auto-lock real: confere o cofre a cada minuto mesmo com a janela
 // oculta (o Rust bloqueia ao passar de 30 min desbloqueado).
 setInterval(function () {

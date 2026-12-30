@@ -1,4 +1,4 @@
-//! TomadaSmart desktop (Windows + Linux) v3.1 — núcleo Rust (Tauri 2).
+//! TomadaSmart desktop (Windows + Linux) v3.2 — núcleo Rust (Tauri 2).
 //!
 //! Leitura + comando com cofre (ver vault.rs):
 //! - Chaves da Tuya só chegam cifradas do celular e só abrem com a
@@ -30,17 +30,20 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, State, WindowEvent,
+    AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder,
+    WindowEvent,
 };
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
+mod game_art;
+mod games;
 mod vault;
 
 const PROJECT_ID: &str = "tomadasmart-17db0";
@@ -98,9 +101,40 @@ const RELEASES_URL: &str = "https://github.com/niscofer/tomadasmart-releases/rel
 #[derive(Default)]
 struct AppState {
     close_to_tray: AtomicBool,
+    /// Janela destruída de propósito (bandeja): o processo segue
+    /// vivo sem WebView; ExitRequested não encerra nesse estado.
+    in_background: AtomicBool,
+    quitting: AtomicBool,
+    /// Ícone da bandeja realmente criado. Sem ele (Linux sem
+    /// appindicator), destruir a janela deixaria o processo
+    /// invisível e inalcançável: nesse caso só esconde.
+    tray_available: AtomicBool,
+    /// Serializa o flush da fila de jogos: dois flushes em
+    /// paralelo podiam gravar abertura DEPOIS do fechamento e
+    /// ressuscitar a sessão aberta no Firestore.
+    game_flush_active: AtomicBool,
+    game_flush_requested: AtomicU64,
+    games: std::sync::Arc<games::GamesState>,
+    /// Foto do jogo (cascata/cache em game_art.rs).
+    art: std::sync::Arc<game_art::GameArtState>,
+    art_flush_active: AtomicBool,
+    /// Presença da chave SteamGridDB em cache: a varredura não
+    /// lê o cofre do sistema a cada poll só p/ saber se há foto
+    /// pendente (atualizado ao salvar/remover/usar a chave).
+    sgdb_key_known: AtomicBool,
     pending_update: Mutex<Option<PendingUpdate>>,
     update_installing: AtomicBool,
     login_busy: AtomicBool,
+    /// Geração da conta: sobe a cada login/logout. Trabalho em
+    /// andamento (flush de jogos, cascata de foto, renovação de
+    /// token) captura a geração e aborta se ela mudar — evento
+    /// coletado numa conta nunca grava na seguinte, e renovação
+    /// não ressuscita sessão encerrada. (Caça-bugs final v3.2.)
+    auth_generation: AtomicU64,
+    /// Serializa gravar/limpar sessão (login, logout, fim da
+    /// renovação): sem isso, conferir a geração e gravar depois
+    /// ainda tinha janela p/ o logout passar no meio.
+    auth_lock: Mutex<()>,
     id_token: Mutex<Option<(String, u64)>>, // (token, expira em ms)
     vault: vault::VaultState,
 }
@@ -215,6 +249,35 @@ fn save_session(session: &Session) -> Result<(), String> {
 
 fn clear_session() {
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+        let _ = entry.delete_credential();
+    }
+}
+
+/// Chave PESSOAL do SteamGridDB do dono: mesmo cofre do sistema
+/// da sessão (Credential Manager/Secret Service), entrada própria.
+/// Nunca embutida no app, nunca logada, nunca sincronizada, nunca
+/// devolvida ao frontend (só "configurada: sim/não").
+const SGDB_KEYRING_USER: &str = "steamgriddb-api-key";
+
+fn load_sgdb_key() -> Option<String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, SGDB_KEYRING_USER).ok()?;
+    entry
+        .get_password()
+        .ok()
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+}
+
+fn save_sgdb_key(key: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, SGDB_KEYRING_USER)
+        .map_err(|e| keyring_unavailable(&e))?;
+    entry
+        .set_password(key)
+        .map_err(|e| format!("não consegui guardar a chave: {}", keyring_unavailable(&e)))
+}
+
+fn clear_sgdb_key() {
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, SGDB_KEYRING_USER) {
         let _ = entry.delete_credential();
     }
 }
@@ -547,6 +610,8 @@ async fn login_google(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse().ok())
         .unwrap_or(3600);
+    let _auth_guard = state.auth_lock.lock().map_err(|_| "estado interno")?;
+    state.auth_generation.fetch_add(1, Ordering::SeqCst);
     save_session(&Session {
         uid: uid.to_string(),
         email: session.get("email").and_then(|v| v.as_str()).unwrap_or("").to_string(),
@@ -560,7 +625,18 @@ async fn login_google(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
 
 #[tauri::command]
 fn logout(state: State<'_, AppState>) {
+    let _auth_guard = state.auth_lock.lock().ok();
+    state.auth_generation.fetch_add(1, Ordering::SeqCst);
     state.vault.lock();
+    // Detector de jogo é opt-in do dono da conta: sair desliga e
+    // apaga a fila local, para nada coletado nesta conta subir
+    // para a próxima que entrar neste PC.
+    state.games.clear_for_logout();
+    // Foto do jogo: marcadores/miniaturas pendentes e a chave
+    // pessoal do SteamGridDB também não passam p/ outra conta.
+    state.art.clear_for_logout();
+    clear_sgdb_key();
+    state.sgdb_key_known.store(false, Ordering::Relaxed);
     // Sair da conta também esquece a senha do Hello neste PC:
     // outra conta não herda o segredo da anterior.
     vault::hello_forget();
@@ -571,6 +647,7 @@ fn logout(state: State<'_, AppState>) {
 }
 
 async fn ensure_id_token(state: &AppState) -> Result<(String, String), String> {
+    let generation = state.auth_generation.load(Ordering::SeqCst);
     let session = load_session()?.ok_or("entre com o Google primeiro")?;
     if let Ok(cache) = state.id_token.lock() {
         if let Some((token, expiry)) = cache.as_ref() {
@@ -595,7 +672,10 @@ async fn ensure_id_token(state: &AppState) -> Result<(String, String), String> {
         if e.contains("TOKEN_EXPIRED") || e.contains("INVALID_REFRESH_TOKEN")
             || e.contains("USER_DISABLED") || e.contains("USER_NOT_FOUND")
         {
-            clear_session();
+            // Só limpa se ainda é a mesma conta/geração.
+            if state.auth_generation.load(Ordering::SeqCst) == generation {
+                clear_session();
+            }
             "a sessão expirou; entre com o Google de novo".to_string()
         } else {
             e
@@ -615,6 +695,14 @@ async fn ensure_id_token(state: &AppState) -> Result<(String, String), String> {
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse().ok())
         .unwrap_or(3600);
+    // Logout/login durante a renovação: não gravar sessão
+    // renovada por cima nem cachear token da conta anterior.
+    // Conferência+gravação sob auth_lock (mesma trava do
+    // login/logout), sem janela entre conferir e gravar.
+    let _auth_guard = state.auth_lock.lock().map_err(|_| "estado interno")?;
+    if state.auth_generation.load(Ordering::SeqCst) != generation {
+        return Err("sessão trocou durante a renovação; tente de novo".into());
+    }
     if new_refresh != session.refresh_token {
         let mut updated = session.clone();
         updated.refresh_token = new_refresh;
@@ -2016,7 +2104,8 @@ fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     // Só a página oficial de releases ou a tag exata vX.Y/vX.Y.Z:
     // nada de URL arbitrária nem repo irmão vinda da UI.
     let base = "https://github.com/niscofer/tomadasmart-releases/releases";
-    let allowed = url == base
+    let allowed = url == "https://www.steamgriddb.com/"
+        || url == base
         || url
             .strip_prefix(&format!("{base}/tag/"))
             .map(|tag| parse_version(tag).is_some() && tag.starts_with('v'))
@@ -2052,12 +2141,916 @@ fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) {
     state.close_to_tray.store(enabled, Ordering::Relaxed);
 }
 
+/// Mostra a janela principal, recriando-a se ela foi destruída ao
+/// ir para a bandeja. Recriar relê o frontend do zero (tema e
+/// preferências voltam do armazenamento do WebView); o estado que
+/// importa (sessão, cofre, detector) vive no Rust.
 fn show_main(app: &AppHandle) {
+    app.state::<AppState>()
+        .in_background
+        .store(false, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        return;
     }
+    let built = WebviewWindowBuilder::new(
+        app,
+        "main",
+        WebviewUrl::App("index.html".into()),
+    )
+    .title("TomadaSmart")
+    .inner_size(1120.0, 820.0)
+    .min_inner_size(760.0, 560.0)
+    .center()
+    .build();
+    if let Ok(window) = built {
+        // Fechar-para-bandeja da janela recriada vem do handler
+        // global em run() (vale p/ toda janela): registrar outro
+        // aqui chamava go_to_tray duas vezes por fechamento.
+        let _ = window.set_focus();
+    }
+}
+
+/// Vai para a bandeja DESTRUINDO janela e WebView (não é hide):
+/// na bandeja o processo fica só com o núcleo Rust + detector de
+/// jogo opcional, sem o custo de RAM do WebView2/WebKitGTK vivo.
+/// O cofre bloqueia ao destruir — janela nova nasce bloqueada e a
+/// senha é pedida de novo (mais seguro que manter desbloqueado
+/// escondido). Clicar na bandeja recria a janela (show_main).
+fn go_to_tray(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.vault.lock();
+    if !state.tray_available.load(Ordering::Relaxed) {
+        // Sem ícone na bandeja não há como reabrir uma janela
+        // destruída: esconde (WebView vivo, RAM maior) em vez de
+        // deixar o processo invisível rodando o detector.
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.hide();
+        }
+        return;
+    }
+    state.in_background.store(true, Ordering::Relaxed);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.destroy();
+    }
+}
+
+// ---------- detector local de jogo (opt-in) ----------
+
+/// Sincroniza a fila do detector: só início/fim de sessão de jogo
+/// (nome ou candidatos + horários) para a área privada do dono,
+/// `users/{uid}/gameSessions/{id}` — as regras só-dono atuais já
+/// cobrem subcoleções de users/{uid}, nenhuma regra nova. A lista
+/// de processos nunca sai do computador. Sem login/rede, a fila
+/// fica no arquivo local e tenta de novo na próxima varredura.
+/// O caminho do executável (contexto local p/ foto) NÃO entra:
+/// os campos abaixo são whitelist. Flush serializado com
+/// contador de pedidos: quem chama com um
+/// flush em andamento só registra o pedido e o flush atual faz
+/// outra passada ao terminar. Sem isso, abertura e fechamento em
+/// flushes paralelos podiam gravar fora de ordem (abertura por
+/// cima do fechamento = sessão aberta para sempre).
+async fn flush_game_events(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.game_flush_requested.fetch_add(1, Ordering::Relaxed);
+    if state.game_flush_active.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    loop {
+        let seen = state.game_flush_requested.load(Ordering::Relaxed);
+        flush_game_events_once(app).await;
+        if state.game_flush_requested.load(Ordering::Relaxed) == seen {
+            state.game_flush_active.store(false, Ordering::Relaxed);
+            // Pedido que chegou entre a checagem e liberar a
+            // trava: retoma se ninguém mais pegou.
+            if state.game_flush_requested.load(Ordering::Relaxed) == seen
+                || state.game_flush_active.swap(true, Ordering::Relaxed)
+            {
+                break;
+            }
+        }
+    }
+}
+
+async fn flush_game_events_once(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let generation = state.auth_generation.load(Ordering::SeqCst);
+    let pending = state.games.pending_events();
+    if pending.is_empty() {
+        return;
+    }
+    let (uid, token) = match ensure_id_token(&state).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            state
+                .games
+                .set_last_error(format!("sync de jogos aguardando: {e}"));
+            return;
+        }
+    };
+    let base = firestore_base(&uid);
+    for event in pending {
+        // Logout/login no meio do flush: evento da conta
+        // anterior não grava na seguinte (a fila foi limpa no
+        // logout e a geração mudou).
+        if state.auth_generation.load(Ordering::SeqCst) != generation
+            || !state.games.contains_pending(&event.session.id, event.closing)
+        {
+            return;
+        }
+        let s = &event.session;
+        let fields = json!({
+            "kind": {"stringValue": s.kind},
+            "gameName": {"stringValue": s.game_name},
+            "candidatesJson": {"stringValue":
+                serde_json::to_string(&s.candidates).unwrap_or_else(|_| "[]".into())},
+            "startMs": {"integerValue": s.start_ms.to_string()},
+            "endMs": {"integerValue": s.end_ms.to_string()},
+            "platform": {"stringValue": PLATFORM_ID},
+            "schemaVersion": {"integerValue": "1"},
+            "updatedAtMs": {"integerValue": now_ms().to_string()},
+        });
+        let masks = [
+            "kind", "gameName", "candidatesJson", "startMs", "endMs",
+            "platform", "schemaVersion", "updatedAtMs",
+        ]
+        .iter()
+        .map(|f| format!("updateMask.fieldPaths={f}"))
+        .collect::<Vec<_>>()
+        .join("&");
+        let url = format!("{base}/gameSessions/{}?{masks}", pct(&s.id));
+        let sent = async {
+            let resp = http()?
+                .patch(&url)
+                .bearer_auth(&token)
+                .json(&json!({"fields": fields}))
+                .send()
+                .await
+                .map_err(|e| format!("rede: {e}"))?;
+            if resp.status().is_success() {
+                Ok(())
+            } else {
+                Err(format!("HTTP {}", resp.status().as_u16()))
+            }
+        }
+        .await;
+        match sent {
+            Ok(()) => {
+                state.games.mark_synced(&s.id, event.closing);
+                state.games.set_last_error(String::new());
+            }
+            // Para no primeiro erro: ordem preservada, retry
+            // depois — e o motivo aparece no diagnóstico.
+            Err(e) => {
+                state
+                    .games
+                    .set_last_error(format!("sync de jogos aguardando: {e}"));
+                break;
+            }
+        }
+    }
+}
+
+// ---------- foto do jogo (cascata + sync da miniatura) ----------
+
+/// Enfileira a foto do jogo confirmado atual (se houver). O
+/// discordId/iconHash é resolvido pelo worker sob demanda
+/// (leitura rara do snapshot), não na varredura.
+fn enqueue_current_game_art(state: &AppState) -> bool {
+    if !state.games.is_enabled() || !state.art.is_enabled() {
+        return false;
+    }
+    let Some(open) = state.games.open_session() else {
+        return false;
+    };
+    if open.kind != "matched" || open.game_name.is_empty() {
+        return false;
+    }
+    let sgdb_available = load_sgdb_key().is_some();
+    state.sgdb_key_known.store(sgdb_available, Ordering::Relaxed);
+    state
+        .art
+        .enqueue(&open.game_name, &open.exe_path, None, sgdb_available)
+}
+
+/// Baixa imagem de arte com teto de bytes e redirect só p/ hosts
+/// permitidos. A validação de verdade (magic/dimensões/decode)
+/// é game_art::make_thumbnail.
+/// Erro de arte que não melhora com retry (404, host fora da
+/// lista, imagem grande demais): vira "sem foto dessa fonte",
+/// não backoff eterno re-pedindo o mesmo ícone ao Discord/
+/// SteamGridDB a cada 6 h para sempre.
+fn art_error_is_permanent(error: &str) -> bool {
+    error.starts_with("permanente:")
+}
+
+async fn download_art_image(url: &str) -> Result<Vec<u8>, String> {
+    if !game_art::allowed_art_url(url) {
+        return Err("permanente: endereço de arte fora da lista permitida".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(format!(
+            "TomadaSmart-{}/{}",
+            PLATFORM_LABEL,
+            env!("CARGO_PKG_VERSION")
+        ))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5
+                || !game_art::allowed_art_url(attempt.url().as_str())
+            {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| "rede ao baixar a foto do jogo".to_string())?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        // 4xx (menos 429) é definitivo p/ esta URL; 5xx/429 e
+        // redirect p/ host fora da lista (status 3xx aqui, pois
+        // o Policy::custom parou) tratamos: 3xx = permanente,
+        // o destino não vai virar permitido no retry.
+        if (400..500).contains(&status) && status != 429
+            || (300..400).contains(&status)
+        {
+            return Err(format!("permanente: foto do jogo: HTTP {status}"));
+        }
+        return Err(format!("foto do jogo: HTTP {status}"));
+    }
+    if let Some(len) = resp.content_length() {
+        if len > game_art::SOURCE_MAX_BYTES as u64 {
+            return Err("permanente: foto do jogo grande demais".into());
+        }
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| "rede ao baixar a foto do jogo".to_string())?
+    {
+        if bytes.len() + chunk.len() > game_art::SOURCE_MAX_BYTES {
+            return Err("permanente: foto do jogo grande demais".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// GET na API do SteamGridDB com a chave pessoal: cliente SEM
+/// redirect (a chave vai no Authorization e não pode ser
+/// levada p/ outro host por um 3xx) e corpo com teto (resposta
+/// gigante/comprometida não vira OOM na bandeja). Erros nunca
+/// ecoam a chave nem a URL (que carrega o nome do jogo).
+async fn sgdb_get_json(key: &str, url: &str) -> Result<Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!(
+            "TomadaSmart-{}/{}",
+            PLATFORM_LABEL,
+            env!("CARGO_PKG_VERSION")
+        ))
+        .build()
+        .map_err(|_| "SteamGridDB indisponível agora".to_string())?;
+    let mut resp = client
+        .get(url)
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|_| "SteamGridDB indisponível agora".to_string())?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}"));
+    }
+    const MAX_BYTES: usize = 1024 * 1024;
+    if resp
+        .content_length()
+        .map(|len| len > MAX_BYTES as u64)
+        .unwrap_or(false)
+    {
+        return Err("permanente: resposta do SteamGridDB grande demais".into());
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| "SteamGridDB indisponível agora".to_string())?
+    {
+        if bytes.len() + chunk.len() > MAX_BYTES {
+            return Err("permanente: resposta do SteamGridDB grande demais".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|_| "permanente: resposta do SteamGridDB ilegível".into())
+}
+
+/// SteamGridDB com a chave pessoal do dono. `Ok(None)` = sem
+/// foto dessa fonte (sem match exato, sem grade, 404, arte
+/// definitiva ruim) — cai p/ o ícone do Discord. `Err` =
+/// transitório (rede/5xx/429) ou chave recusada, p/ o worker
+/// decidir backoff × "sem foto". Desligar detector/foto no
+/// meio aborta entre as etapas ("interrompida").
+async fn sgdb_thumbnail(
+    state: &AppState,
+    key: &str,
+    game_name: &str,
+) -> Result<Option<game_art::Thumbnail>, String> {
+    let search_url = format!(
+        "https://www.steamgriddb.com/api/v2/search/autocomplete/{}",
+        pct(game_name)
+    );
+    let search = match sgdb_get_json(key, &search_url).await {
+        Ok(value) => value,
+        Err(e) if e == "HTTP 404" => return Ok(None),
+        Err(e) if art_error_is_permanent(&e) => return Ok(None),
+        Err(e) => return Err(sgdb_error(&e)),
+    };
+    let Some(game_id) = game_art::choose_sgdb_game(&search, game_name) else {
+        return Ok(None);
+    };
+    if !state.games.is_enabled() || !state.art.is_enabled() {
+        return Err("interrompida".into());
+    }
+    let grids_url = format!(
+        "https://www.steamgriddb.com/api/v2/grids/game/{game_id}\
+         ?dimensions=600x900,660x930,342x482&types=static&nsfw=false&humor=false"
+    );
+    let grids = match sgdb_get_json(key, &grids_url).await {
+        Ok(value) => value,
+        Err(e) if e == "HTTP 404" => return Ok(None),
+        Err(e) if art_error_is_permanent(&e) => return Ok(None),
+        Err(e) => return Err(sgdb_error(&e)),
+    };
+    let Some(choice) = game_art::choose_sgdb_grid(&grids) else {
+        return Ok(None);
+    };
+    if !state.games.is_enabled() || !state.art.is_enabled() {
+        return Err("interrompida".into());
+    }
+    let bytes = match download_art_image(&choice.url).await {
+        Ok(bytes) => bytes,
+        Err(e) if art_error_is_permanent(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // Arte que não decodifica é definitiva p/ esta grade:
+    // sem foto dessa fonte, não loop de re-download a cada 6 h
+    // (e o Discord ainda tem a chance dele).
+    Ok(game_art::make_thumbnail(&bytes).ok())
+}
+
+fn sgdb_error(error: &str) -> String {
+    if error.contains("HTTP 401") || error.contains("HTTP 403") {
+        "SteamGridDB recusou a chave configurada (confira em Ajustes)".into()
+    } else if error.contains("HTTP 429") {
+        "SteamGridDB limitou as buscas por agora".into()
+    } else {
+        "SteamGridDB indisponível agora".into()
+    }
+}
+
+/// Sincroniza a miniatura (uma vez por jogo, deduplicado pela
+/// chave) p/ `users/{uid}/gameArt/{chave}`. Documento pequeno:
+/// JPEG ≤48 KiB em bytesValue, bem abaixo do teto de 1 MiB do
+/// Firestore. Separado da sessão: sessão não carrega foto.
+async fn sync_game_art_thumb(
+    app: &AppHandle,
+    work: &game_art::ArtWork,
+) -> Result<(), String> {
+    if !game_art::valid_thumb_b64(&work.thumb_b64) {
+        return Err("permanente: miniatura pendente inválida".into());
+    }
+    let state = app.state::<AppState>();
+    let generation = state.auth_generation.load(Ordering::SeqCst);
+    let (uid, token) = ensure_id_token(&state)
+        .await
+        .map_err(|e| format!("foto do jogo aguardando sync: {e}"))?;
+    // Logout/troca de conta ou desligar durante a renovação do
+    // token: foto da conta anterior não sobe na seguinte.
+    if state.auth_generation.load(Ordering::SeqCst) != generation
+        || !state.games.is_enabled()
+        || !state.art.is_enabled()
+        || !state.art.contains(&work.key)
+    {
+        return Err("interrompida".into());
+    }
+    // Fonte/dimensões podem vir do arquivo local: whitelist e
+    // teto, p/ documento adulterado não subir lixo nem estourar
+    // o teto de 1 MiB do Firestore.
+    let source = match work.source.as_str() {
+        "steam-local" | "steamgriddb" | "discord" => work.source.as_str(),
+        _ => "desconhecida",
+    };
+    let fields = json!({
+        "gameName": {"stringValue": work.game_name.chars().take(512).collect::<String>()},
+        "thumb": {"bytesValue": work.thumb_b64},
+        "mime": {"stringValue": "image/jpeg"},
+        "width": {"integerValue": work.width.min(game_art::THUMB_MAX_DIM).to_string()},
+        "height": {"integerValue": work.height.min(game_art::THUMB_MAX_DIM).to_string()},
+        "source": {"stringValue": source},
+        "schemaVersion": {"integerValue": "1"},
+        "updatedAtMs": {"integerValue": now_ms().to_string()},
+    });
+    let masks = [
+        "gameName", "thumb", "mime", "width", "height", "source",
+        "schemaVersion", "updatedAtMs",
+    ]
+    .iter()
+    .map(|f| format!("updateMask.fieldPaths={f}"))
+    .collect::<Vec<_>>()
+    .join("&");
+    let url = format!(
+        "{}/gameArt/{}?{masks}",
+        firestore_base(&uid),
+        pct(&work.key)
+    );
+    let resp = http()?
+        .patch(&url)
+        .bearer_auth(&token)
+        .json(&json!({ "fields": fields }))
+        .send()
+        .await
+        .map_err(|_| "rede ao sincronizar a foto do jogo".to_string())?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "sync da foto do jogo: HTTP {}",
+            resp.status().as_u16()
+        ))
+    }
+}
+
+/// Outro aparelho já sincronizou a foto deste jogo? (dedupe entre
+/// PCs: não busca de novo). Sem login/rede devolve false e a
+/// cascata local segue — a miniatura fica pendente p/ sync.
+async fn game_art_already_synced(app: &AppHandle, key: &str) -> bool {
+    let state = app.state::<AppState>();
+    let Ok((uid, token)) = ensure_id_token(&state).await else {
+        return false;
+    };
+    let url = format!("{}/gameArt/{}", firestore_base(&uid), pct(key));
+    match get_json(&url, Some(&token)).await {
+        Ok(Some(doc)) => doc
+            .get("fields")
+            .and_then(|fields| fields.get("thumb"))
+            .and_then(|thumb| thumb.get("bytesValue"))
+            .and_then(|value| value.as_str())
+            // Documento com miniatura inválida (outro aparelho/
+            // versão) não conta como foto resolvida: a cascata
+            // roda e sobrescreve, senão o Android mostra 🎮
+            // para sempre com o marcador "sincronizada" aqui.
+            .map(|value| game_art::valid_thumb_b64(value))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Ambiguidade respondida no Android libera a foto daquele jogo
+/// (antes da resposta, buscar seria chute). Conferência com
+/// cadência limitada (10 min por registro, poucos por passada),
+/// só com detector+foto ligados e login presente.
+async fn check_awaiting_answers(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.games.is_enabled() || !state.art.is_enabled() {
+        return;
+    }
+    let generation = state.auth_generation.load(Ordering::SeqCst);
+    let now = now_ms();
+    let due: Vec<games::AwaitingAnswer> = state
+        .games
+        .awaiting_answers()
+        .into_iter()
+        .filter(|item| {
+            item.last_check_ms == 0
+                // Relógio do PC voltando: carimbo no futuro
+                // além da cadência não trava a conferência.
+                || item.last_check_ms > now + 10 * 60 * 1000
+                || now.saturating_sub(item.last_check_ms) >= 10 * 60 * 1000
+        })
+        .take(5)
+        .collect();
+    if due.is_empty() {
+        return;
+    }
+    let Ok((uid, token)) = ensure_id_token(&state).await else {
+        return;
+    };
+    let pending_ids: Vec<String> = state
+        .games
+        .pending_events()
+        .into_iter()
+        .map(|event| event.session.id)
+        .collect();
+    for item in due {
+        if pending_ids.contains(&item.id) {
+            // Abertura ainda nem subiu: pergunta não existe lá.
+            // Marca a conferência p/ não repetir a cada varredura.
+            state.games.note_answer_check(&item.id, false);
+            continue;
+        }
+        let url = format!(
+            "{}/gameSessions/{}",
+            firestore_base(&uid),
+            pct(&item.id)
+        );
+        // Desligou no meio da conferência: para (a resposta
+        // continua lá p/ quando religar).
+        if !state.games.is_enabled() || !state.art.is_enabled() {
+            return;
+        }
+        match get_json(&url, Some(&token)).await {
+            Ok(Some(doc)) => {
+                let fields = doc.get("fields").cloned().unwrap_or(Value::Null);
+                let answered_ms = fields
+                    .get("answeredMs")
+                    .and_then(|v| v.get("integerValue"))
+                    .and_then(|v| v.as_str())
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0);
+                if answered_ms == 0 {
+                    state.games.note_answer_check(&item.id, false);
+                    continue;
+                }
+                let answered_name = fields
+                    .get("answeredGameName")
+                    .and_then(|v| v.get("stringValue"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if state.auth_generation.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                if !answered_name.is_empty()
+                    && item.candidates.contains(&answered_name)
+                {
+                    state.art.enqueue(
+                        &answered_name,
+                        &item.exe_path,
+                        games::discord_art_for_name(
+                            games::SNAPSHOT_JSON,
+                            &answered_name,
+                        ),
+                        load_sgdb_key().is_some(),
+                    );
+                }
+                state.games.note_answer_check(&item.id, true);
+            }
+            Ok(None) => state.games.note_answer_check(&item.id, true),
+            Err(_) => state.games.note_answer_check(&item.id, false),
+        }
+    }
+}
+
+/// Worker da foto: evento raro, sequencial, fora do polling.
+/// Respeita os dois toggles antes de cada busca; desligar para.
+async fn process_game_art(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.games.is_enabled() || !state.art.is_enabled() {
+        return;
+    }
+    if state.art_flush_active.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let generation = state.auth_generation.load(Ordering::SeqCst);
+    check_awaiting_answers(app).await;
+    let sgdb_known = load_sgdb_key().is_some();
+    state.sgdb_key_known.store(sgdb_known, Ordering::Relaxed);
+    let works = state.art.pending_work_limited(sgdb_known, 3);
+    for work in works {
+        if !state.games.is_enabled()
+            || !state.art.is_enabled()
+            || state.auth_generation.load(Ordering::SeqCst) != generation
+            || !state.art.contains(&work.key)
+        {
+            break;
+        }
+        let mut work = work;
+        // Miniatura pendente inválida (arquivo adulterado) não
+        // sincroniza: descarta e volta a ser busca.
+        if !work.thumb_b64.is_empty() && !game_art::valid_thumb_b64(&work.thumb_b64) {
+            state.art.clear_thumb(&work.key);
+            work.thumb_b64.clear();
+        }
+        if work.thumb_b64.is_empty() {
+            if game_art_already_synced(app, &work.key).await {
+                state.art.mark_synced(&work.key, "ja-sincronizada");
+                continue;
+            }
+            let mut found: Option<(game_art::Thumbnail, &'static str)> = None;
+            let mut transient_error: Option<String> = None;
+            let mut tried_sgdb = false;
+            let mut sgdb_rejected = false;
+            let mut interrupted = false;
+            // 1. Capa local do Steam (sem rede).
+            if !work.exe_path.is_empty() {
+                let roots = game_art::steam_roots();
+                if let Some(cover) =
+                    game_art::steam_cover_for_exe(&work.exe_path, &roots)
+                {
+                    // Leitura com teto (não read() inteiro): capa
+                    // trocada por arquivo gigante entre o metadata
+                    // e a leitura não vira OOM na bandeja.
+                    use std::io::Read;
+                    let bytes = std::fs::File::open(&cover).ok().and_then(|file| {
+                        let mut buf = Vec::new();
+                        file.take(game_art::SOURCE_MAX_BYTES as u64 + 1)
+                            .read_to_end(&mut buf)
+                            .ok()
+                            .map(|_| buf)
+                    });
+                    if let Some(bytes) = bytes {
+                        if bytes.len() <= game_art::SOURCE_MAX_BYTES {
+                            if let Ok(thumb) = game_art::make_thumbnail(&bytes) {
+                                found = Some((thumb, "steam-local"));
+                            }
+                        }
+                    }
+                }
+            }
+            // 2. SteamGridDB (só com chave pessoal configurada).
+            // A chave é relida a cada jogo: remover a chave (ou
+            // sair da conta) no meio da fila para o uso dela já
+            // no próximo jogo, sem clone velho trabalhando.
+            if found.is_none() && state.games.is_enabled() && state.art.is_enabled() {
+                if let Some(key) = load_sgdb_key() {
+                    tried_sgdb = true;
+                    match sgdb_thumbnail(&state, &key, &work.game_name).await {
+                        Ok(Some(thumb)) => {
+                            found = Some((thumb, "steamgriddb"));
+                        }
+                        Ok(None) => {}
+                        Err(e) if e == "interrompida" => {
+                            interrupted = true;
+                        }
+                        Err(e) if e.contains("recusou a chave") => {
+                            // Chave errada não melhora sozinha:
+                            // marca recusada (salvar chave nova
+                            // invalida o "sem foto") e avisa. Sem
+                            // isso, tried_sgdb travava o retry por
+                            // 30 dias mesmo após corrigir a chave.
+                            sgdb_rejected = true;
+                            state.art.set_last_error(e);
+                        }
+                        Err(e) => transient_error = Some(e),
+                    }
+                }
+            }
+            // 3. Ícone público do Discord CDN (snapshot embarcado).
+            if found.is_none()
+                && !interrupted
+                && state.games.is_enabled()
+                && state.art.is_enabled()
+            {
+                let discord = work.discord.clone().or_else(|| {
+                    games::discord_art_for_name(
+                        games::SNAPSHOT_JSON,
+                        &work.game_name,
+                    )
+                });
+                if let Some((id, hash)) = discord {
+                    if let Some(url) = game_art::discord_icon_url(&id, &hash) {
+                        match download_art_image(&url).await {
+                            Ok(bytes) => {
+                                if let Ok(thumb) =
+                                    game_art::make_thumbnail(&bytes)
+                                {
+                                    found = Some((thumb, "discord"));
+                                }
+                            }
+                            Err(e) => {
+                                // 404/redirect p/ fora da lista é
+                                // definitivo: "sem foto", não
+                                // re-pedido ao Discord a cada 6 h.
+                                if transient_error.is_none()
+                                    && !art_error_is_permanent(&e)
+                                {
+                                    transient_error = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            match found {
+                Some((thumb, source)) => {
+                    state.art.set_thumb(&work.key, &thumb, source);
+                    work.thumb_b64 = {
+                        use base64::Engine;
+                        base64::engine::general_purpose::STANDARD
+                            .encode(&thumb.jpeg)
+                    };
+                    work.width = thumb.width;
+                    work.height = thumb.height;
+                    work.source = source.to_string();
+                }
+                None => {
+                    if interrupted {
+                        // Desligou no meio: não conclui nada
+                        // sobre a foto; fica pendente p/ religar.
+                        break;
+                    }
+                    // 4. Sem foto: 🎮. Erro transitório re-tenta
+                    // depois; ausência confirmada vira "none".
+                    if let Some(error) = transient_error {
+                        state.art.mark_failed(&work.key, &error, 6 * 3600);
+                    } else {
+                        state
+                            .art
+                            .mark_none(&work.key, tried_sgdb, sgdb_rejected);
+                    }
+                    continue;
+                }
+            }
+        }
+        // Antes de sincronizar, os dois toggles e a fila da
+        // conta atual mandam: desligar/sair da conta durante a
+        // busca não sobe foto depois (fica pendente local).
+        if !state.games.is_enabled()
+            || !state.art.is_enabled()
+            || !state.art.contains(&work.key)
+        {
+            break;
+        }
+        match sync_game_art_thumb(app, &work).await {
+            Ok(()) => state.art.mark_synced(&work.key, &work.source),
+            // Desligou/saiu da conta no meio: sem backoff nem
+            // conclusão — fica pendente p/ quando religar.
+            Err(e) if e == "interrompida" => break,
+            Err(e) if art_error_is_permanent(&e) => {
+                state.art.clear_thumb(&work.key);
+                state.art.mark_failed(&work.key, &e, 6 * 3600);
+            }
+            Err(e) => state.art.mark_failed(&work.key, &e, 10 * 60),
+        }
+    }
+    state.art_flush_active.store(false, Ordering::Relaxed);
+}
+
+/// Thread do detector: só existe com o opt-in ligado. Varredura
+/// adaptativa (60 s sem jogo / 30 s com jogo), sync só quando há
+/// início/fim na fila. Ao desligar, a thread sai e o índice do
+/// snapshot já foi descartado em set_enabled.
+fn spawn_game_detector(app: AppHandle) {
+    let state = app.state::<AppState>();
+    if state.games.running.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let games = state.games.clone();
+    std::thread::spawn(move || {
+        // Contador no id: mesmo se o aleatório falhar, duas
+        // sessões no mesmo milissegundo não colidem no Firestore.
+        let counter = AtomicU64::new(0);
+        // Foto: enfileira quando o jogo confirmado MUDA (não a
+        // cada varredura — busca é evento raro fora do polling).
+        let mut last_art_game = String::new();
+        loop {
+            while games.is_enabled() {
+                let poll = games.scan_once(&|| {
+                    format!(
+                        "{}-{}-{}-{}",
+                        now_ms(),
+                        PLATFORM_ID,
+                        counter.fetch_add(1, Ordering::Relaxed),
+                        random_urlsafe(6).unwrap_or_default()
+                    )
+                });
+                let state = app.state::<AppState>();
+                let current_game = games
+                    .open_session()
+                    .filter(|open| open.kind == "matched")
+                    .map(|open| open.game_name)
+                    .unwrap_or_default();
+                if current_game != last_art_game {
+                    last_art_game = current_game.clone();
+                    if !current_game.is_empty() {
+                        enqueue_current_game_art(&state);
+                    }
+                }
+                // Checagem leve: sem clonar a fila/miniaturas a
+                // cada varredura só p/ saber se há foto pendente.
+                let art_due = state.art.is_enabled()
+                    && (state.art.has_pending_work(
+                        state.sgdb_key_known.load(Ordering::Relaxed),
+                    ) || !games.awaiting_answers().is_empty());
+                if !games.pending_events().is_empty() || art_due {
+                    // Fora da thread de varredura: cascata de
+                    // foto/rede lenta (dezenas de segundos) não
+                    // pode atrasar detectar o fim do jogo.
+                    // Flush e foto têm trava própria contra
+                    // execução paralela duplicada.
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        flush_game_events(&handle).await;
+                        process_game_art(&handle).await;
+                    });
+                }
+                games::sleep_while_enabled(&games, poll);
+            }
+            last_art_game.clear();
+            games.running.store(false, Ordering::Relaxed);
+            // Fechamento ao desligar também tenta subir já.
+            tauri::async_runtime::block_on(flush_game_events(&app));
+            // Desligar→ligar durante a saída: o spawn novo viu
+            // `running` ainda true e desistiu; quem retoma é esta
+            // thread, senão o detector ficava ligado sem varrer.
+            if !games.is_enabled()
+                || games.running.swap(true, Ordering::Relaxed)
+            {
+                break;
+            }
+        }
+    });
+}
+
+fn game_status_merged(state: &AppState) -> Value {
+    let mut status = state.games.status_json();
+    if let (Some(obj), Some(art)) = (
+        status.as_object_mut(),
+        state.art.status_json().as_object().cloned(),
+    ) {
+        obj.extend(art);
+        // Só sim/não: a chave nunca volta ao frontend. E sem
+        // reler o cofre do sistema a cada poll de status da
+        // tela (5 s): a presença é cacheada ao salvar/remover/
+        // usar a chave e na subida do app.
+        obj.insert(
+            "sgdbKeyConfigured".into(),
+            Value::Bool(state.sgdb_key_known.load(Ordering::Relaxed)),
+        );
+    }
+    status
+}
+
+#[tauri::command]
+fn game_detector_status(state: State<'_, AppState>) -> Value {
+    game_status_merged(&state)
+}
+
+/// Toggle "mostrar foto do jogo": desligar para as buscas na
+/// hora (o worker confere antes de cada fonte). Ligar enfileira
+/// o jogo atual, se houver.
+#[tauri::command]
+fn set_game_art(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Value {
+    state.art.set_enabled(enabled);
+    if enabled {
+        enqueue_current_game_art(&state);
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            process_game_art(&handle).await;
+        });
+    }
+    game_status_merged(&state)
+}
+
+/// Salva/remove a chave pessoal do SteamGridDB (vazio remove).
+/// Guardada só no cofre do sistema; chave nova re-tenta jogos
+/// que ficaram sem foto sem ter tentado essa fonte.
+#[tauri::command]
+fn set_steamgriddb_key(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<Value, String> {
+    if key.trim().is_empty() {
+        clear_sgdb_key();
+        state.sgdb_key_known.store(false, Ordering::Relaxed);
+        return Ok(game_status_merged(&state));
+    }
+    let key = game_art::validate_sgdb_key(&key)?;
+    save_sgdb_key(&key)?;
+    state.sgdb_key_known.store(true, Ordering::Relaxed);
+    state.art.invalidate_none_without_sgdb();
+    enqueue_current_game_art(&state);
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        process_game_art(&handle).await;
+    });
+    Ok(game_status_merged(&state))
+}
+
+#[tauri::command]
+fn set_game_detector(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Value {
+    state.games.set_enabled(enabled);
+    if enabled {
+        spawn_game_detector(app);
+    } else {
+        // Sem thread (já estava desligado): tenta subir o fechamento.
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            flush_game_events(&app2).await;
+        });
+    }
+    game_status_merged(&state)
 }
 
 /// Sem core dump: um crash não pode gravar em disco a memória com
@@ -2103,6 +3096,10 @@ pub fn run() {
             get_autostart,
             set_autostart,
             set_close_to_tray,
+            game_detector_status,
+            set_game_detector,
+            set_game_art,
+            set_steamgriddb_key,
             vault::vault_status,
             vault::vault_unlock,
             vault::vault_unlock_hello,
@@ -2114,6 +3111,37 @@ pub fn run() {
         ])
         .setup(|app| {
             cleanup_old_update_dirs();
+            // Detector de jogo: opt-in persistido localmente
+            // (desligado por padrão). Se estava ligado, a thread
+            // sobe já — inclusive no autostart minimizado, sem
+            // janela/WebView.
+            if let Ok(dir) = app.path().app_data_dir() {
+                let _ = std::fs::create_dir_all(&dir);
+                app.state::<AppState>().games.load_persisted(&dir);
+                app.state::<AppState>().art.load_persisted(&dir);
+                // Presença da chave SteamGridDB: uma leitura do
+                // cofre na subida; depois só ao salvar/remover/usar.
+                app.state::<AppState>()
+                    .sgdb_key_known
+                    .store(load_sgdb_key().is_some(), Ordering::Relaxed);
+            }
+            if app.state::<AppState>().games.is_enabled() {
+                spawn_game_detector(app.handle().clone());
+            } else if !app
+                .state::<AppState>()
+                .games
+                .pending_events()
+                .is_empty()
+            {
+                // Fila de fechamento de uma sessão anterior com o
+                // detector já desligado: tenta subir mesmo assim,
+                // senão o registro ficava aberto no Firestore até
+                // o dono religar o detector.
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    flush_game_events(&handle).await;
+                });
+            }
             // Auto-lock do cofre garantido no Rust: a cada minuto,
             // mesmo com a janela oculta/minimizada ou o timer da UI
             // estrangulado pelo WebKitGTK, cofre vencido (30 min) é
@@ -2132,7 +3160,27 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show_main(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        app.state::<AppState>()
+                            .quitting
+                            .store(true, Ordering::Relaxed);
+                        // Fecha a sessão de jogo aberta e tenta
+                        // subir o fechamento antes de sair (a fila
+                        // local guarda se não der).
+                        app.state::<AppState>().games.close_open_now();
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            flush_game_events(&handle).await;
+                            handle.exit(0);
+                        });
+                        // Rede lenta não segura a saída: em 4 s
+                        // sai de qualquer jeito (a fila persiste).
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(4));
+                            handle.exit(0);
+                        });
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -2151,25 +3199,55 @@ pub fn run() {
             // Bandeja é conveniência: no Linux ela depende de
             // libayatana-appindicator/ambiente com indicador; sem
             // isso o app abre normal, só sem ícone na bandeja.
-            if let Err(e) = tray.build(app) {
-                eprintln!("TomadaSmart: bandeja indisponível neste ambiente: {e}");
-            }
-            if std::env::args().any(|a| a == "--minimized") {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
+            match tray.build(app) {
+                Ok(_) => app
+                    .state::<AppState>()
+                    .tray_available
+                    .store(true, Ordering::Relaxed),
+                Err(e) => {
+                    eprintln!("TomadaSmart: bandeja indisponível neste ambiente: {e}")
                 }
+            }
+            if std::env::args().any(|a| a == "--minimized")
+                && app
+                    .state::<AppState>()
+                    .tray_available
+                    .load(Ordering::Relaxed)
+            {
+                // Autostart: nasce na bandeja sem WebView vivo.
+                // Sem bandeja, abre a janela — processo invisível
+                // no login é pior que janela aberta.
+                go_to_tray(app.handle());
             }
             Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
-                if state.close_to_tray.load(Ordering::Relaxed) {
+                // Bandeja (destruindo o WebView) quando o usuário
+                // pediu fechar-para-bandeja OU o detector de jogo
+                // está ligado — ele precisa do processo vivo, mas
+                // não da janela.
+                if state.close_to_tray.load(Ordering::Relaxed)
+                    || state.games.is_enabled()
+                {
                     api.prevent_close();
-                    let _ = window.hide();
+                    go_to_tray(window.app_handle());
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("erro ao iniciar o TomadaSmart");
+        .build(tauri::generate_context!())
+        .expect("erro ao iniciar o TomadaSmart")
+        .run(|app, event| {
+            // Sem janela (destruída na bandeja) o processo NÃO
+            // encerra sozinho; só o "Sair" da bandeja encerra.
+            if let RunEvent::ExitRequested { api, .. } = event {
+                let state = app.state::<AppState>();
+                if state.in_background.load(Ordering::Relaxed)
+                    && !state.quitting.load(Ordering::Relaxed)
+                {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

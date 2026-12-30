@@ -11,7 +11,7 @@
   <div class="brand">
     <div class="logo" aria-hidden="true">⚡</div>
     <div>
-      <h1>TomadaSmart <span id="app-version" class="ver">v3.1</span></h1>
+      <h1>TomadaSmart <span id="app-version" class="ver">v3.2</span></h1>
       <p class="tagline">Painel dos dados sincronizados pelo seu celular. Ligar/desligar só com o cofre de chaves desbloqueado pela sua senha.</p>
     </div>
   </div>
@@ -191,8 +191,55 @@
       <span id="autostart-label">Iniciar com o sistema (minimizado na bandeja)</span></label>
     <label class="check"><input type="checkbox" id="opt-tray">
       Fechar a janela mantém o app na bandeja do sistema</label>
-    <p class="muted small">Com a janela oculta ou minimizada, o painel não busca
-    dados novos (sem polling escondido). Visível, busca a cada 30 s mesmo sem foco; ao voltar, atualiza sozinho.</p>
+    <p class="muted small">Ao fechar para a bandeja, a janela e o WebView são
+    destruídos (não ficam escondidos consumindo RAM) e o cofre de chaves bloqueia;
+    clicar no ícone da bandeja recria a janela. Minimizada, o painel não busca
+    dados novos. Visível, busca a cada 30 s mesmo sem foco; ao voltar, atualiza sozinho.</p>
+
+    <h3>🎮 Etiquetar sessões com o jogo em execução</h3>
+    <label class="check"><input type="checkbox" id="opt-game-detector">
+      Detectar o jogo neste computador e etiquetar as sessões de energia (opt-in, desligado por padrão)</label>
+    <p class="muted small">Como funciona: este app olha, só aqui dentro, o nome do
+    executável dos processos em execução (e, só dos que casam com a lista, a pasta
+    onde o executável está, para não confundir jogos com o mesmo nome de arquivo)
+    e cruza com uma lista de jogos conhecida que já vem dentro do app.
+    <strong>A lista de processos e os caminhos nunca saem do computador</strong>,
+    nada é lido do Discord e o app não chama a fonte da lista. Só sobem, para a sua
+    área privada da sua conta Google, o <strong>nome do jogo e o início/fim</strong> —
+    é isso que o Android usa para etiquetar a sessão e comparar média/custo por hora
+    por jogo. Se mais de um jogo casar, sobem só os candidatos e o celular pergunta
+    com 1 toque; se nenhum casar, fica sem etiqueta — nunca um chute. Com o detector
+    ligado, fechar a janela mantém o app na bandeja (sem WebView, só o detector
+    leve: varredura a cada 60 s sem jogo e 30 s com jogo). Desligar para a detecção
+    na hora e fecha a sessão aberta.</p>
+    <p id="game-detector-status" class="muted" role="status">Detector desligado.</p>
+    <p id="game-detector-diag" class="muted small"></p>
+
+    <label class="check"><input type="checkbox" id="opt-game-art">
+      Mostrar foto do jogo junto da etiqueta</label>
+    <p class="muted small">Com o detector ligado, ao confirmar um jogo o app procura
+    a foto dele <strong>uma vez por jogo</strong>, nesta ordem: capa que o Steam já
+    tem neste computador (sem rede) → SteamGridDB (só se você colar sua chave
+    pessoal abaixo) → ícone público do jogo no Discord. Só uma miniatura pequena
+    (até 128 px) sincroniza para a sua área privada, para o celular mostrar ao
+    lado da etiqueta; sem foto, fica o 🎮. Privacidade: procurar no SteamGridDB
+    envia o <strong>nome do jogo</strong> para lá, e baixar o ícone mostra ao
+    Discord qual ícone foi pedido — é só isso, uma vez por jogo novo, nunca a
+    lista de processos. Desligar aqui para as buscas na hora. Jogo ambíguo só
+    busca foto depois que você responde no celular qual era.</p>
+    <p class="muted small"><strong>Chave do SteamGridDB (opcional, gratuita):</strong>
+    entre em steamgriddb.com com sua conta → clique no seu perfil → <strong>API</strong>
+    → copie a sua chave e cole aqui. Ela é sua, de uso pessoal: fica guardada só
+    no cofre de credenciais deste computador, nunca vai para o celular nem para
+    a nuvem. Sem chave, a capa vem do Steam local ou do ícone do Discord.</p>
+    <div class="row">
+      <input id="sgdb-key" type="password" autocomplete="off"
+        placeholder="Cole sua chave do SteamGridDB" aria-label="Chave do SteamGridDB">
+      <button id="btn-sgdb-save" class="btn" type="button">Salvar chave</button>
+      <button id="btn-sgdb-remove" class="btn" type="button" hidden>Remover chave</button>
+      <button id="btn-sgdb-open" class="btn" type="button">Abrir steamgriddb.com</button>
+    </div>
+    <p id="game-art-status" class="muted small" role="status"></p>
 
     <h3>Conta</h3>
     <p id="account-info" class="muted">Não conectado.</p>
@@ -210,7 +257,7 @@
 </main>
 
 <footer class="muted small">
-  <span id="footer-version">TomadaSmart v3.1</span> · energia e custo são
+  <span id="footer-version">TomadaSmart v3.2</span> · energia e custo são
   estimativas pelas leituras do celular, sempre com a idade do dado visível.
 </footer>
 

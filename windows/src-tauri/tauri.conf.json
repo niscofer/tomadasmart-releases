@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "TomadaSmart",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "identifier": "com.nycollas.tomadasmart.windows",
   "build": {
     "frontendDist": "../src",
@@ -37,7 +37,7 @@
     ],
     "publisher": "Nycollas (app pessoal)",
     "shortDescription": "Painel da tomada smart com os dados sincronizados pelo app Android e comando com cofre de chaves.",
-    "longDescription": "TomadaSmart para Windows v3.1: painel com comando opcional via cofre de chaves. Mostra tomadas, ultima potencia sincronizada com idade visivel, hoje/ciclo, graficos e sessoes a partir dos dados que o app Android sincronizou para a conta Google do dono. Chaves da Tuya so chegam cifradas e abrem com a senha do cofre do dono.",
+    "longDescription": "TomadaSmart para Windows v3.2: painel com comando opcional via cofre de chaves. Mostra tomadas, ultima potencia sincronizada com idade visivel, hoje/ciclo, graficos e sessoes a partir dos dados que o app Android sincronizou para a conta Google do dono. Chaves da Tuya so chegam cifradas e abrem com a senha do cofre do dono.",
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper" },
       "nsis": {

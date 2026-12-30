@@ -1,7 +1,7 @@
-# TomadaSmart desktop — Windows + Linux v3.1 (28/12/2026, Tauri)
+# TomadaSmart desktop — Windows + Linux v3.2 (29/12/2026, Tauri)
 
 Companheiro de computador do app Android TomadaSmart, lançado **junto**
-com ele: mesma versão (v3.1), mesmas notas, mesma release no GitHub
+com ele: mesma versão (v3.2), mesmas notas, mesma release no GitHub
 (`niscofer/tomadasmart-releases`), respeitando os parâmetros de cada
 plataforma (Windows: NSIS/MSI; Linux: AppImage/.deb — ver
 [docs/LINUX.md](docs/LINUX.md)).
@@ -21,6 +21,7 @@ plataforma (Windows: NSIS/MSI; Linux: AppImage/.deb — ver
   app, bloqueiam sozinhas em 30 min e somem ao bloquear/sair/fechar.
   Sem conta e sem senha, ninguém comanda. Desligar pede confirmação
   e o comando só é dado como feito após a tomada confirmar.
+- **Novidades v3.2**: etiqueta de jogo nas sessões com foto/capa em cascata (Steam local → SteamGridDB com chave pessoal → ícone do Discord → 🎮, opt-in), bandeja destruindo janela/WebView ao fechar, e as correções do Android no mesmo lote (botões do Acesso Rápido, relógio que volta, energia da nuvem Tuya pelo Beta APIs). Bugs conhecidos: foto errada sem buscar de novo, timer na nuvem Tuya 28841101, validações no PC/celular reais pendentes (RAM da bandeja, jogo real, chave SteamGridDB, foto no Samsung, widgets no launcher).
 - **Mensagens/cota/automações (v3.1)**: mostra snapshot seguro do celular com mensagens recentes, não perturbe, cota Tuya contada no celular, Away configurado, webhooks ligados/desligados e timers na nuvem — sem SSID, URL, token, chat, Device ID ou chaves. Configurar continua no celular.
 - **Não é tempo real.** A potência é a da última sincronização do celular
   (cinza e rotulada quando velha). Dia sem coleta aparece como
@@ -35,17 +36,30 @@ plataforma (Windows: NSIS/MSI; Linux: AppImage/.deb — ver
   Manhã, Oceano Profundo, Violeta Neon, Terra Quente) + automático
   claro/escuro do sistema. Frontend HTML/CSS/JS puro, sem framework.
 - Bandeja do sistema e iniciar com o sistema **opcionais** (no Linux a
-  bandeja depende de indicador no ambiente; sem ele, abre sem ícone). Sem polling
-  com a janela oculta/minimizada: atualiza ao voltar o foco e a cada
+  bandeja depende de indicador no ambiente; sem ele, abre sem ícone). Fechar
+  para a bandeja **destrói a janela/WebView** (não fica escondido consumindo
+  RAM) e bloqueia o cofre; clicar no ícone recria a janela. Sem polling
+  com a janela minimizada: atualiza ao voltar o foco e a cada
   30 s com a janela visível.
+- **Etiquetar sessões com o jogo (opt-in, desligado por padrão)**: detecta
+  localmente o jogo em execução cruzando o executável com um snapshot de
+  jogos embarcado no app e sincroniza só nome do jogo + início/fim para a
+  área privada do dono — a lista de processos nunca sai do PC e nada é
+  lido do Discord. O Android etiqueta a sessão e compara média/custo por
+  hora por jogo. **Foto do jogo** junto da etiqueta (toggle próprio):
+  capa local do Steam → SteamGridDB com a chave pessoal do dono
+  (opcional, guardada só no cofre do sistema deste PC) → ícone público
+  do Discord → 🎮; só uma miniatura de até 128 px sincroniza, uma vez
+  por jogo. Detalhes e portão de RAM em
+  [docs/JOGOS-DETECTAVEIS.md](docs/JOGOS-DETECTAVEIS.md).
 
 ## Instalar (usuário)
 
 1. Na release da versão, baixe o pacote do seu sistema:
-   Windows `TomadaSmart-Windows-v3.1-setup.exe` (o `.msi` é alternativa;
+   Windows `TomadaSmart-Windows-v3.2-setup.exe` (o `.msi` é alternativa;
    a atualização interna usa o NSIS, então prefira o setup.exe) ou
-   Linux `TomadaSmart-Linux-v3.1.AppImage` (portátil; é o que o update
-   interno usa) / `TomadaSmart-Linux-v3.1-amd64.deb`. Linux: ver
+   Linux `TomadaSmart-Linux-v3.2.AppImage` (portátil; é o que o update
+   interno usa) / `TomadaSmart-Linux-v3.2-amd64.deb`. Linux: ver
    [docs/LINUX.md](docs/LINUX.md).
 2. O instalador **não é assinado** — é um app pessoal, decisão do dono.
    O Windows SmartScreen pode avisar: **Mais informações → Executar

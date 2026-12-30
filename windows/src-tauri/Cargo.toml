@@ -1,6 +1,6 @@
 [package]
 name = "tomadasmart-windows"
-version = "3.1.0"
+version = "3.2.0"
 description = "TomadaSmart desktop (Windows + Linux) — painel e comando com cofre de chaves, dados sincronizados pelo app Android"
 authors = ["Nycollas"]
 edition = "2021"
@@ -24,13 +24,16 @@ sha2 = "0.10"
 aes-gcm = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
+# Foto do jogo: validar/reduzir capa (PNG/JPEG/WebP) p/ miniatura
+# JPEG de 128 px. Features mínimas, sem formatos extras.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 # Windows Hello (UserConsentVerifier via interop Win32): só o
 # prompt de consentimento do sistema. Versões casadas: windows
 # 0.62 usa windows-future 0.3 (IAsyncOperation mora lá).
-windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_System_WinRT", "Win32_Foundation"] }
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_System_WinRT", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Registry"] }
 windows-future = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
