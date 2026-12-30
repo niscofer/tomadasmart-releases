@@ -4,7 +4,7 @@
 
 **Um histórico só, para o Android, o Windows e o Linux — mesma versão, mesmas notas.**
 
-![Versão atual](https://img.shields.io/badge/vers%C3%A3o%20atual-v3.1-2ea44f)
+![Versão atual](https://img.shields.io/badge/vers%C3%A3o%20atual-v3.2-2ea44f)
 ![Plataformas](https://img.shields.io/badge/plataformas-Android%20%7C%20Windows%20%7C%20Linux-1f6feb)
 
 [⬅️ Voltar ao README](README.md) · [📥 Releases](https://github.com/niscofer/tomadasmart-releases/releases)
@@ -21,7 +21,61 @@ pode ser instalada de dentro do app, em **Ajustes → 🔄 Atualizações**.
 A partir da v3.0, **Android e Windows lançam juntos**, na mesma
 release e com as mesmas notas; a partir da v3.1, o **Linux** entra junto.
 
-**Ir direto para:** [v3.1](#v31--28122026--android--windows--linux-juntos) · [v3.0](#v30--26122026--android--windows-juntos) · [v2.9](#v29--25122026) · [v2.8](#v28--25122026) · [v2.7](#v27--25122026) · [v2.6](#v26--25122026) · [v2.5](#v25--24122026) · [v2.4](#v24--24122026) · [v2.3](#v23--24122026) · [v2.1 / v2.2](#v21--v22--24122026) · [v2.0](#v20--23122026) · [v1.9.1](#v191--23122026) · [v1.9](#v19--23122026) · [v1.8.1](#v181--23122026) · [v1.8](#v18--23122026) · [v1.7.3](#v173--23122026) · [v1.7.2](#v172--23122026) · [v1.7.1](#v171--23122026) · [v1.7](#v17--23122026) · [v1.6](#v16--20122026) · [v1.5](#v15--20122026) · [v1.4](#v14--20122026) · [v1.3](#v13--20122026) · [v1.2](#v12--20122026) · [v1.1](#v11--20122026) · [v1.0](#v10--20122026)
+**Ir direto para:** [v3.2](#v32--29122026--android--windows--linux-juntos) · [v3.1](#v31--28122026--android--windows--linux-juntos) · [v3.0](#v30--26122026--android--windows-juntos) · [v2.9](#v29--25122026) · [v2.8](#v28--25122026) · [v2.7](#v27--25122026) · [v2.6](#v26--25122026) · [v2.5](#v25--24122026) · [v2.4](#v24--24122026) · [v2.3](#v23--24122026) · [v2.1 / v2.2](#v21--v22--24122026) · [v2.0](#v20--23122026) · [v1.9.1](#v191--23122026) · [v1.9](#v19--23122026) · [v1.8.1](#v181--23122026) · [v1.8](#v18--23122026) · [v1.7.3](#v173--23122026) · [v1.7.2](#v172--23122026) · [v1.7.1](#v171--23122026) · [v1.7](#v17--23122026) · [v1.6](#v16--20122026) · [v1.5](#v15--20122026) · [v1.4](#v14--20122026) · [v1.3](#v13--20122026) · [v1.2](#v12--20122026) · [v1.1](#v11--20122026) · [v1.0](#v10--20122026)
+
+---
+
+## v3.2 — 29/12/2026 — Android + Windows + Linux juntos
+
+- **Botões do Acesso Rápido corrigidos (Android):** os botões de duas
+  linhas nos Ajustes não ficam mais cortados no aparelho (mais altura
+  e respiro), com a mesma classe de corte conferida em abas, chips e
+  ícones.
+- **Relógio que volta não congela (Android):** se a hora do celular
+  andar para trás (mudança manual, fuso ou restauração), alertas,
+  cooldowns e a coleta em segundo plano se recuperam e voltam a
+  contar, sem inventar duração que não foi observada.
+- **Etiqueta de jogo com foto/capa (opt-in, desligado por padrão):**
+  ligando no app do computador (Windows/Linux), ele detecta
+  localmente o jogo em execução e sincroniza só o nome do jogo +
+  início/fim; o celular etiqueta a sessão de energia e compara média
+  e custo por hora por jogo. A foto vem em cascata: capa local do
+  Steam → SteamGridDB, só com a sua chave pessoal colada nos Ajustes
+  do computador → ícone público do Discord → 🎮. Só uma miniatura
+  sincroniza, uma vez por jogo. Jogo ambíguo ou não achado fica sem
+  etiqueta: nunca chute, e nada é lido do Discord.
+- **Bandeja do computador mais leve (Windows/Linux):** fechar para a
+  bandeja destrói a janela/WebView em vez de só esconder, e clicar no
+  ícone recria a janela. O cofre de chaves bloqueia ao ir para a
+  bandeja.
+- **Energia da nuvem Tuya destravada:** com o Beta APIs autorizado no
+  projeto, o cartão de energia da nuvem voltou a responder (validado
+  no aparelho em 29/12/2026). Sem essa liberação no projeto, o app
+  mostra o erro real da Tuya e usa a estimativa local, sem inventar
+  número.
+
+Bugs conhecidos / limites honestos:
+
+- Se a foto do jogo vier errada (homônimo), ainda não há botão de
+  buscar de novo: dá para desligar a foto nos Ajustes, mas trocar a
+  foto de um jogo específico fica para uma próxima versão.
+- O timer na nuvem Tuya segue retornando o erro 28841101 (serviço não
+  liberado no projeto), mesmo com as estatísticas da nuvem
+  funcionando pelo Beta APIs; ticket aberto com a Tuya.
+- Validações no PC/celular reais ainda pendentes: RAM real do desktop
+  na bandeja, jogo real etiquetando a sessão, chave do SteamGridDB
+  colada nos Ajustes buscando capa, foto do jogo no Samsung e widgets
+  no launcher. O provado antes do lançamento foi em emulador/testes.
+- Tarifa branca: horários de dias úteis ainda a confirmar em fonte
+  oficial (valores já são os da ANEEL); escala da energia acumulada
+  da tomada em validação. Coleta em segundo plano pode atrasar com
+  restrição de bateria; sessões/regras têm resolução de cerca de
+  15 minutos com o app fechado.
+- Instaladores do computador sem assinatura (app pessoal): o
+  SmartScreen pode avisar no Windows — "Mais informações → Executar
+  assim mesmo", só baixando da página oficial. SHA-256 publicado
+  junto de cada pacote. Windows Hello lembrando a senha do cofre é
+  conveniência, não passkey; a senha digitada é o caminho forte.
 
 ---
 
