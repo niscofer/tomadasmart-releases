@@ -52,4 +52,98 @@ assert.ok(batch.includes("nunca desliga por inferência"));
 assert.ok(batch.includes("Timer na nuvem: PC"));
 assert.ok(L.batchLines(null, now)[0].includes("Sem snapshot"));
 
+// --- mescla leitura leve × histórico de hoje (não pode sumir) ---
+const today = "2026-12-26";
+const full = {
+  partial: false, syncedAtMs: now, fromCache: true,
+  settings: { visualTheme: "verde" }, batch: { unread: 1 },
+  devices: [{
+    hash: "abc", name: "PC",
+    summaries: [
+      { dia: "2026-12-25", kwh_estimado: 2.0, leituras: 90 },
+      { dia: today, kwh_estimado: 1.0, leituras: 40 },
+    ],
+    samples: [
+      { t: now - 3600000, w: 100, on: true },
+      { t: now - 1800000, w: 120, on: true },
+    ],
+  }],
+};
+// Hoje vazio na leitura leve (doc ausente/sync atrasado): mantém tudo.
+let merged = L.mergeDashboard(full, {
+  partial: true, syncedAtMs: now + 60000,
+  devices: [{ hash: "abc", name: "PC", summaries: [], samples: [] }],
+});
+assert.strictEqual(merged.devices[0].samples.length, 2, "hoje vazio apagou amostras");
+assert.strictEqual(merged.devices[0].summaries.length, 2, "hoje vazio apagou resumos");
+assert.strictEqual(merged.syncedAtMs, now, "leitura vazia rejuvenesceu o dado");
+assert.strictEqual(merged.fromCache, true);
+assert.strictEqual(merged.batch.unread, 1);
+// Hoje parcial (só a última leitura + resumo sem dado): união, sem apagar.
+merged = L.mergeDashboard(full, {
+  partial: true, syncedAtMs: now + 900000,
+  devices: [{
+    hash: "abc", name: "PC",
+    summaries: [{ dia: today }],
+    samples: [{ t: now, w: 130, on: true }],
+  }],
+});
+assert.strictEqual(merged.devices[0].samples.length, 3, "hoje parcial não fez união");
+assert.strictEqual(
+  merged.devices[0].summaries.find((s) => s.dia === today).kwh_estimado, 1.0,
+  "resumo vazio substituiu o resumo bom de hoje");
+assert.strictEqual(merged.fromCache, false);
+// Hoje completo: amostra nova entra, mesmo timestamp corrige, resumo com dado substitui.
+merged = L.mergeDashboard(full, {
+  partial: true, syncedAtMs: now + 900000,
+  devices: [{
+    hash: "abc", name: "PC",
+    summaries: [{ dia: today, kwh_estimado: 1.4, leituras: 55 }],
+    samples: [
+      { t: now - 1800000, w: 121, on: true },
+      { t: now, w: 130, on: true },
+    ],
+  }],
+});
+assert.strictEqual(merged.devices[0].samples.length, 3);
+assert.strictEqual(merged.devices[0].samples[1].w, 121);
+assert.strictEqual(
+  merged.devices[0].summaries.find((s) => s.dia === today).kwh_estimado, 1.4);
+// Tomada ausente na leitura leve continua; leitura completa vazia não apaga o bom.
+merged = L.mergeDashboard(full, { partial: true, syncedAtMs: now + 1, devices: [] });
+assert.strictEqual(merged.devices.length, 1);
+merged = L.mergeDashboard(full, { partial: false, syncedAtMs: now + 1, devices: [] });
+assert.strictEqual(merged.keptPrevious, true);
+assert.strictEqual(merged.devices[0].samples.length, 2);
+assert.strictEqual(L.isGoodDashboard({ devices: [] }), false);
+assert.strictEqual(L.isGoodDashboard(full), true);
+// Completa boa só por resumo, sem amostras de hoje: união mantém
+// o histórico do cache (regressão v3.3 — abertura do app apagava).
+merged = L.mergeDashboard(full, {
+  partial: false, syncedAtMs: now + 120000,
+  settings: { visualTheme: "claro" }, batch: { unread: 2 },
+  devices: [{
+    hash: "abc", name: "PC",
+    summaries: [{ dia: today, kwh_estimado: 1.1, leituras: 42 }],
+    samples: [],
+  }],
+});
+assert.strictEqual(merged.devices[0].samples.length, 2,
+  "completa sem amostras apagou o histórico de hoje");
+assert.strictEqual(merged.devices[0].summaries.length, 2);
+assert.strictEqual(merged.settings.visualTheme, "claro");
+assert.strictEqual(merged.batch.unread, 2);
+assert.strictEqual(merged.fromCache, false);
+// Tomada ausente na completa sai (removida ≠ falha de leitura).
+merged = L.mergeDashboard(full, {
+  partial: false, syncedAtMs: now + 120000,
+  devices: [{
+    hash: "xyz", name: "TV",
+    summaries: [{ dia: today, kwh_estimado: 0.5, leituras: 10 }],
+    samples: [{ t: now, w: 50, on: true }],
+  }],
+});
+assert.strictEqual(merged.devices.length, 1);
+assert.strictEqual(merged.devices[0].hash, "xyz");
+
 console.log("logic.test.js: todos os testes passaram");
