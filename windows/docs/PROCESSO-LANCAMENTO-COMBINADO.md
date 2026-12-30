@@ -91,8 +91,16 @@ Como funciona:
    reconfere a release depois do download e relê/re-hasheia o arquivo
    do disco antes de instalar. Divergência apaga o temporário e não
    instala. Asset da outra plataforma não é oferecido (teste no Rust).
-6. Windows: abre o instalador conferido e fecha o app para o NSIS
-   substituir os arquivos (SmartScreen pode avisar). Linux: rodando
+6. Windows: abre o instalador conferido **com `/UPDATE`** e fecha o
+   app para o NSIS substituir os arquivos (SmartScreen pode avisar).
+   Sem `/UPDATE`, o template NSIS do Tauri pede desinstalar a versão
+   antiga e o desinstalador apaga os dados do app — foi a causa de
+   tema/toggles/histórico sumirem ao atualizar. `/P`/`/S` não são
+   usados (instalador visível, com tela final) e `/DELETEAPPDATA`
+   nunca. Não existe `deleteAppDataOnUninstall` no Tauri (é campo
+   do electron-builder; `NsisConfig` tem `deny_unknown_fields` e o
+   build quebraria) — a garantia equivalente é `/UPDATE` +
+   configurações/cache em arquivo local + restauração pela conta. Linux: rodando
    como AppImage, troca o arquivo atual pelo conferido e fecha
    (reabrir pega a versão nova); instalado via .deb, salva o AppImage
    conferido em `~/Downloads` e avisa na tela.
