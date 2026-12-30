@@ -6,7 +6,7 @@
 
 **Android + Windows + Linux, sempre na mesma versão e com as mesmas notas.**
 
-![Versão](https://img.shields.io/badge/vers%C3%A3o-v3.2-2ea44f)
+![Versão](https://img.shields.io/badge/vers%C3%A3o-v3.3-2ea44f)
 ![Plataformas](https://img.shields.io/badge/plataformas-Android%20%7C%20Windows%20%7C%20Linux-1f6feb)
 ![Última release](https://img.shields.io/github/v/release/niscofer/tomadasmart-releases?label=%C3%BAltima%20release)
 ![Atualização](https://img.shields.io/badge/atualiza%C3%A7%C3%A3o-dentro%20do%20app-8957e5)
@@ -37,34 +37,36 @@ São três aplicativos que nascem juntos a cada lançamento (o desktop é o mesm
 | **Atualização** | Dentro do app (Ajustes → 🔄 Atualizações) | Dentro do app, conferindo o SHA-256 do instalador |
 | **Extras** | Widgets, tile, atalhos, regras, agendamento, temas | Bandeja do sistema, iniciar com o Windows, mesmos temas |
 
-## 🆕 Novidades da v3.2 (29/12/2026)
+## 🆕 Novidades da v3.3 (30/12/2026)
 
-- **Botões do Acesso Rápido corrigidos (Android):** os botões de duas
-  linhas nos Ajustes não ficam mais cortados no aparelho.
-- **Relógio que volta não congela (Android):** se a hora do celular
-  andar para trás, alertas, cooldowns e a coleta em segundo plano se
-  recuperam e voltam a contar, sem inventar duração não observada.
-- **Etiqueta de jogo com foto/capa (opt-in, desligado por padrão):**
-  ligando no app do computador (Windows/Linux), ele detecta localmente
-  o jogo em execução e sincroniza só o nome + início/fim; o celular
-  etiqueta a sessão de energia e compara média e custo por hora por
-  jogo. A foto vem em cascata: capa local do Steam → SteamGridDB, só
-  com a sua chave pessoal colada nos Ajustes do computador → ícone
-  público do Discord → 🎮. Jogo ambíguo ou não achado fica sem
-  etiqueta: nunca chute, e nada é lido do Discord.
-- **Bandeja do computador mais leve (Windows/Linux):** fechar para a
-  bandeja destrói a janela/WebView em vez de só esconder; clicar no
-  ícone recria a janela e o cofre de chaves bloqueia ao ir para a
-  bandeja.
-- **Energia da nuvem Tuya destravada:** com o Beta APIs autorizado no
-  projeto, o cartão de energia da nuvem voltou a responder (validado
-  no aparelho em 29/12/2026).
+- **Atualizar no Windows sem perder dados:** o instalador interno abre
+  em modo de atualização (`/UPDATE`), sem pedir para desinstalar a
+  versão antiga e sem apagar tema, ajustes, histórico nem sessão.
+- **Configurações do computador sincronizadas:** tema, fechar para a
+  bandeja, bloquear o cofre ao ocultar e o detector/foto de jogo
+  ficam salvos em arquivo local e sincronizam com a sua conta (só
+  campos não secretos).
+- **Histórico de hoje não some mais:** o computador guarda o último
+  painel bom da conta e mescla as leituras de hoje por união, sem
+  apagar dado bom quando uma leitura leve vem vazia ou parcial; dado
+  velho continua rotulado com a idade real.
+- **Detector de jogo mais esperto (opt-in no computador):** reconhece
+  variante trial/demo/beta, repack e executável renomeado pela pasta
+  do jogo ou pelo título da janela (só local), confirma em 10
+  segundos com vigia, e tem **Meus jogos** nos Ajustes — processo
+  parecido vira sugestão de 1 toque no diagnóstico, que diz o motivo
+  de não casar. Genérico nunca etiqueta: sem chute.
+- **Correções de confiabilidade (caça-bugs final):** troca de conta
+  sem misturar dados, histórico de hoje completa, pasta de repack
+  reconhecida, sincronização sem atropelar edição e cache só com o
+  que está na lista permitida.
 
-Bugs conhecidos da v3.2: foto do jogo errada ainda sem botão de buscar
+Bugs conhecidos da v3.3: foto do jogo errada ainda sem botão de buscar
 de novo; timer na nuvem Tuya segue com erro 28841101; validações no
-PC/celular reais pendentes (RAM da bandeja, jogo real, chave
-SteamGridDB, foto no Samsung, widgets no launcher) — detalhe nas notas
-da release e no [CHANGELOG.md](CHANGELOG.md).
+PC/celular reais pendentes (atualização do Windows preservando dados,
+Split Fiction de repack etiquetando, RAM da bandeja, foto no Samsung,
+widgets no launcher) — detalhe nas notas da release e no
+[CHANGELOG.md](CHANGELOG.md).
 
 ## ✨ Recursos
 
